@@ -2,13 +2,14 @@
 
 Challenge a friend to a DeathRoll or host a table for up to 40 players. In Classic, each roll sets the next player’s maximum. Roll 34 and your opponent rolls 1–34. The first player to roll a 1 loses.
 
-![Ability Power rolls 34 in a Classic duel. Attack Damage rolls 1–34 next.](https://media.forgecdn.net/attachments/2255/940/00-classic-duel-png.png)
-
 ## Duel on WoW Forever
 
 Target a player, open the minimap coin or type `/dr`, and choose **Duel**. Set the starting roll, pick a mode and enter an optional wager. The table shows whose turn it is, the next range and the chance of rolling a 1.
 
 - **Classic** follows the shrinking roll range.
+
+  ![Ability Power and Attack Damage take turns throwing the die in a Classic duel until Attack Damage rolls a 1.](https://raw.githubusercontent.com/TrakeLean/DeathRoll-Enhancer/main/artwork/curseforge/classic-duel.gif)
+
 - **Two Lives** gives each player two hearts. Rolling a 1 costs a heart and resets the range.
 - **Cursed 7** ends the duel on either a 1 or a 7.
 - **High Roller** awards a point for the higher roll. First to two points wins.

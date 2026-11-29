@@ -1,3 +1,7 @@
+## Unreleased
+
+- Lossless TGA compression reduces the addon's installed size by 26%, from 4.58 MiB to 3.38 MiB. The artwork is pixel-for-pixel identical to version 3.0.0, including transparency.
+
 ## 3.0.0 — Forever Celebration (2026-11-22)
 
 The Duel and Group tables have been rebuilt for WoW Forever. Open the goblin coin on the minimap or type `/dr` to play. Classic remains the default.

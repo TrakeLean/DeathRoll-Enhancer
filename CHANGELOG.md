@@ -1,4 +1,6 @@
-## Unreleased
+## 3.0.1 — 2SChoppy Edition (2026-11-29)
+
+### Optimizations
 
 - Lossless TGA compression reduces the addon's installed size by 26%, from 4.58 MiB to 3.38 MiB. The artwork is pixel-for-pixel identical to version 3.0.0, including transparency.
 

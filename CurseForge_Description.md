@@ -27,7 +27,7 @@ Open **Group → Host table**, add players by their full names, then choose the 
 
 Choose **Classic**, **Elimination**, **Hot Potato**, **Two Lives**, **Teams** or **High Roller**. The goblin hand points to the next player. In Teams, a 1 eliminates the roller and restarts the range. In High Roller, only the players tied for highest reroll for the point. Their roll badges stay visible while the other portraits fade. Everyone returns for the next point.
 
-![Only Ability Power and Mr Chopped remain in the High Roller tiebreak after both roll 92](https://media.forgecdn.net/attachments/2255/945/06-high-roller-tiebreak-png.png)
+![The turn indicator moves around an eight-player High Roller table as each player rolls. Ability Power and Mr Chopped tie at 92, then reroll to decide the match.](https://raw.githubusercontent.com/TrakeLean/DeathRoll-Enhancer/main/artwork/curseforge/high-roller-round.gif)
 
 Chat announcements start off. The host can choose a channel, and the addon remembers that choice. Group payouts are settled manually.
 

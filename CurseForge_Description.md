@@ -8,7 +8,7 @@ Target a player, open the minimap coin or type `/dr`, and choose **Duel**. Set t
 
 - **Classic** follows the shrinking roll range.
 
-  ![Ability Power and Attack Damage take turns throwing the die in a Classic duel until Attack Damage rolls a 1.](https://raw.githubusercontent.com/TrakeLean/DeathRoll-Enhancer/main/artwork/curseforge/classic-duel.gif)
+  ![Ability Power and Attack Damage wager 5g in a Classic duel. Attack Damage rolls a 1 and Ability Power wins.](https://raw.githubusercontent.com/TrakeLean/DeathRoll-Enhancer/main/artwork/curseforge/classic-duel.gif?v=5g)
 
 - **Two Lives** gives each player two hearts. Rolling a 1 costs a heart and resets the range.
 - **Cursed 7** ends the duel on either a 1 or a 7.

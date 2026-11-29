@@ -45,7 +45,7 @@ DRE.displayName = DRE.title:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
 DRE.devDuel = getMetadata and getMetadata(addonName, "X-DRE-DuelUI") == "1"
 
 -- Replaced by CurseForge packager on tagged builds.
-local localFallbackVersion = "3.0.1"
+local localFallbackVersion = "3.0.2"
 DRE.version = "@project-version@"
 if not DRE.version or DRE.version == "" or DRE.version:sub(1, 1) == "@" then
     local metadataVersion = getMetadata and getMetadata(addonName, "Version")

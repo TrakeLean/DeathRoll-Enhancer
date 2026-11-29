@@ -1,3 +1,8 @@
+## 3.0.2 — 2SChoppy Edition (2026-11-29)
+
+- Fixed the missing opponent throw in WoW Forever 1v1 duels when the table uses a stand-in model. Both characters now animate on their own confirmed rolls.
+- Verified in a staged Classic duel on WoW Forever: both characters threw the die, including the opponent's final roll of 1.
+
 ## 3.0.1 — 2SChoppy Edition (2026-11-29)
 
 ### Optimizations

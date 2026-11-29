@@ -892,6 +892,30 @@ class ForeverDuelTests(unittest.TestCase):
             assert(me.sequences[#me.sequences] == 0 and them.sequences[#them.sequences] == 0)
         """)
 
+    def test_opponent_throw_survives_missing_unit_but_ignores_recycled_target(self):
+        self.check("""
+            local them = models[2]
+            local slot, banner = them.parent, them.parent.parent
+            function them:SetDisplayInfo(id) self.displayID = id end
+            them:GetScript('OnModelLoaded')()
+            action()
+            roll('Me Smith', 70, 100)
+            units.target = {'Other', 'Player'}
+            DRE.UI.tableHero:PlayThrow(false, 'Alice Jones', 50)
+            assert(#them.sequences == 0)
+            banner:GetScript('OnEvent')(banner, 'PLAYER_TARGET_CHANGED')
+            assert(slot.standIn and them.displayID and not slot.unit)
+            roll('Alice Jones', 32, 70)
+            assert(#them.sequences == 0)
+            them:GetScript('OnModelLoaded')()
+            assert(them.sequences[1] == 107)
+            for _, timer in ipairs(timers) do if timer.delay == 1 then timer.callback() end end
+            assert(them.sequences[2] == 0)
+            roll('Me Smith', 10, 32)
+            roll('Alice Jones', 1, 10)
+            assert(them.sequences[3] == 107 and widgets().phase == 'result')
+        """)
+
     def test_throw_can_wait_for_a_model_and_old_outcomes_do_not_replay(self):
         self.check("""
             local me, them = unpack(models)

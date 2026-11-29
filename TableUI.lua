@@ -652,7 +652,8 @@ local emoteSequences = {
 
 local function applyGesture(slot)
     local motion = slot.motion
-    if not motion or motion.played or not slot.ready or not matchesUnit(slot.unit, slot.name) then return end
+    if not motion or motion.played or not slot.ready then return end
+    if not slot.standIn and not matchesUnit(slot.unit, slot.name) then return end
     -- Some forms lack a sequence. A cosmetic API failure must never interrupt a roll.
     pcall(function()
         local model = slot.model

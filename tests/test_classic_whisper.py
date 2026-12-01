@@ -106,7 +106,7 @@ class ClassicWhisperTests(unittest.TestCase):
             ui.duelWidgets.mode:Fire('OnValueChanged', 'classic')
             ui.duelWidgets.rollOff.frame:GetScript('OnClick')()
             local rollOff = preview('OnEnter')
-            assert(rollOff:find('type /roll.', 1, true) and not GameTooltip.lines[3])
+            assert(rollOff:find('type /roll 100 to decide who starts.', 1, true) and not GameTooltip.lines[3])
             DRE:SelectMainSection('settings')
             assert(not GameTooltip.visible)
             DRE:SelectMainSection('deathroll')
@@ -366,7 +366,8 @@ class ClassicWhisperTests(unittest.TestCase):
             prefs.classicWhisperRollOff = nil
             challenge()
             timer(3)()
-            assert(sent[1][1]:find('alternate rolling the last result. First to roll 1 loses.',1,true))
+            assert(sent[1][1]:find('type /roll 100 to decide who starts.',1,true))
+            assert(not sent[1][1]:find('/roll 1000',1,true))
             roll('Alice Jones',88,100)
             assert(DRE.gameState.manualOpponent and DRE.gameState.rollOff.opponent == 88)
         """)

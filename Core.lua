@@ -45,7 +45,7 @@ DRE.displayName = DRE.title:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
 DRE.devDuel = getMetadata and getMetadata(addonName, "X-DRE-DuelUI") == "1"
 
 -- Replaced by CurseForge packager on tagged builds.
-local localFallbackVersion = "3.0.3"
+local localFallbackVersion = "3.0.4"
 DRE.version = "@project-version@"
 if not DRE.version or DRE.version == "" or DRE.version:sub(1, 1) == "@" then
     local metadataVersion = getMetadata and getMetadata(addonName, "Version")
@@ -3742,7 +3742,7 @@ function DRE:PerformResultEmote(won, emote)
 end
 
 -- Handle ongoing game rolls
-function DRE:HandleGameRoll(playerName, roll, maxRoll)
+function DRE:HandleGameRoll(playerName, roll, maxRoll, isReplay)
     self:DebugPrint("HandleGameRoll called: player=" .. (playerName or "nil") .. ", roll=" .. (roll or "nil") .. ", maxRoll=" .. (maxRoll or "nil") .. ", gameState.isActive=" .. tostring(self.gameState and self.gameState.isActive or false))
 
     -- Validate game state exists and is active
@@ -3786,7 +3786,13 @@ function DRE:HandleGameRoll(playerName, roll, maxRoll)
     if not isSelfDuel and ((isMyRoll and not self.gameState.playerTurn)
         or (isOpponentRoll and self.gameState.playerTurn)) then return end
     if self.gameState.awaitingOpeningRoll then
-        if maxRoll < 2 then return end
+        if maxRoll < 2 then
+            if isOpponentRoll and not isReplay then
+                self:SendRollReminder(self.gameState,
+                    "You go first! Choose a starting number of at least 2, e.g. /roll 1000. Your previous roll wasn't counted.")
+            end
+            return
+        end
         self.gameState.awaitingOpeningRoll = nil
         self.gameState.initialRoll, self.gameState.currentRoll = maxRoll, maxRoll
         if self.gameState.emoteRound then self.gameState.emoteRound.maximum = maxRoll end
@@ -3809,7 +3815,7 @@ function DRE:HandleGameRoll(playerName, roll, maxRoll)
                 end
             end
             local warningText = string.format(
-                "|cffff4444Potential cheat detected: %s rolled %d (1-%d), expected 1-%d. [flag #%d]|r",
+                "|cffff4444Wrong roll detected: %s rolled %d (1-%d), expected 1-%d. [flag #%d]|r",
                 playerName,
                 roll,
                 maxRoll,
@@ -3817,6 +3823,12 @@ function DRE:HandleGameRoll(playerName, roll, maxRoll)
                 suspiciousCount
             )
             self:Print(warningText)
+            -- Replayed native rolls may already have been corrected before synchronization.
+            if not isReplay then
+                self:SendRollReminder(self.gameState, string.format(
+                    "Please type /roll %d. Your last roll used the wrong range and wasn't counted. It's still your turn.",
+                    expectedMaxRoll))
+            end
             self:ChatPrint(playerName .. " made an invalid roll range. Waiting for a valid roll 1-" .. expectedMaxRoll .. ".")
             if self.UpdateRollHistoryStatus then
                 self:UpdateRollHistoryStatus(warningText, false)

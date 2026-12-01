@@ -1,3 +1,12 @@
+## 3.0.4 — 2SChoppy Edition (2026-12-01)
+
+- Simplify the Classic starting-roll whisper to ask for `/roll 100` first. Explain the opening range after deciding who starts.
+- Whisper the correct command when an opponent uses the wrong roll range, including while accepting a challenge or choosing the opening range. Rejected rolls never advance the game.
+- Limit reminders to one per opponent every five seconds, respecting whisper and addon-branding settings. Delayed roll replays do not send outdated instructions.
+- Replace "Potential cheat detected" with "Wrong roll detected" while preserving wrong-roll tracking.
+- Add 11 regression tests covering reminders, cooldowns, all duel modes, and delayed two-client synchronization.
+- Verified with offline regression and package tests. Live multiplayer testing of the new reminders remains outstanding.
+
 ## 3.0.3 — 2SChoppy Edition (2026-12-01)
 
 - Challenge Classic opponents without the addon through an automatic whisper. Their native roll accepts the challenge and starts play.

@@ -213,6 +213,30 @@ function DRE:SendChatSafely(message, channel, language, target)
     return pcall(send, message, channel, language, target)
 end
 
+-- One shared cooldown follows an opponent across invitation and game phases.
+function DRE:SendRollReminder(context, message)
+    local prefs = self.db and self.db.profile and self.db.profile.challengeSystem
+    if self.disabled or not prefs or prefs.sendWhisper == false or not context then return false end
+    local activeGame = context == self.gameState and context.isActive
+    local activeInvite = context == self.outgoingChallenge and context.whispered
+        and not context.syncOpening and GetTime() < context.expires
+    local target = context.target
+    if not (activeGame or activeInvite) or not self:IsValidPlayerName(target)
+        or self:IsSamePlayer(target, self:GetUnitPlayerName("player")) then return false end
+    target = self:NormalizePlayerName(target)
+    local now = GetTime()
+    local attempts = self.rollReminderTimes or {}
+    self.rollReminderTimes = attempts
+    for name, at in pairs(attempts) do
+        if now - at >= 5 then attempts[name] = nil end
+    end
+    if attempts[target] then return false end
+    -- Failed sends also consume the cooldown, preventing repeated attempts during lockdown.
+    attempts[target] = now
+    if prefs.showWhisperAddonName ~= false then message = "[DeathRoll Enhancer] " .. message end
+    return self:SendChatSafely(message, "WHISPER", nil, target)
+end
+
 -- Helper function to detect challenge messages
 function DRE:IsDeathRollChallenge(message)
     if not message then return false end

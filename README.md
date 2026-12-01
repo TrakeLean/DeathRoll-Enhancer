@@ -1,7 +1,7 @@
-# DeathRoll Enhancer v3.0.3 - 2SChoppy Edition
+# DeathRoll Enhancer v3.0.4 - 2SChoppy Edition
 
 ![Available on CurseForge](https://img.shields.io/badge/Available_on-CurseForge-6441A4?style=flat&logo=curseforge)
-![Version](https://img.shields.io/badge/Version-3.0.3-brightgreen)
+![Version](https://img.shields.io/badge/Version-3.0.4-brightgreen)
 ![WoW Compatibility](https://img.shields.io/badge/WoW-Classic%20|%20TBC%20|%20Wrath%20|%20Cata%20|%20Retail-blue)
 
 **The ultimate DeathRoll addon for World of Warcraft!** Transform your gambling experience with professional-grade statistics tracking, intuitive UI, comprehensive game management, and now **whisper-based challenge notifications**! Built with Ace3 and feature-detected compatibility paths; target-client validation is described below.
@@ -32,6 +32,8 @@ Once play begins, take turns rolling the last result. The first player to roll 1
 Whispers start with **[DeathRoll Enhancer]** by default. Turn off **Settings → Challenge System → Show addon name in whispers** to remove the prefix. Trade-wager challenges omit the wager wording. Hovering over **Challenge** shows the Classic whisper with your current choices. For Two Lives, Cursed 7, and High Roller, hover over the **Invite** button to see the opponent's addon invitation, including the selected range, wager, and rules.
 
 Updated addons confirm that both players are ready before the automatic opening roll. A manual opening roll during the invitation cancels it so both players can start a fresh challenge. A replacement whisper gets a full response window when it is sent.
+
+If your opponent uses the wrong range, the addon whispers the correct `/roll` command and keeps waiting for a valid roll. Reminders are limited to one every five seconds and follow your challenge-whisper and addon-branding settings.
 
 ### Shared tables on Forever
 

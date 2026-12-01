@@ -218,7 +218,7 @@ function DRE:ReplayInvitedOpening(challenge)
     for index = first, #observed do
         if self.gameState ~= game or not game.isActive then break end
         local entry = observed[index]
-        self:HandleGameRoll(entry.playerName, entry.roll, entry.maxRoll)
+        self:HandleGameRoll(entry.playerName, entry.roll, entry.maxRoll, true)
     end
 end
 
@@ -255,7 +255,7 @@ local function classicWhisperText(wager, trackTrade, face)
     local stake = not trackTrade and wager > 0 and (" for " .. DRE:FormatGold(wager)) or ""
     if not face then
         return withAddonName("I challenge you to a DeathRoll" .. stake ..
-            "! Stand nearby and type /roll. Highest roll goes first and picks the starting number (e.g. /roll 1000). " .. classicRules)
+            "! Stand nearby and type /roll 100 to decide who starts. Highest roll goes first.")
     end
     local instructions = face == 1 and "Type /roll 1 nearby to accept your win. I lose because I rolled 1 first."
         or ("Type /roll " .. face .. " nearby to accept and take your turn. " .. classicRules)
@@ -346,8 +346,15 @@ function DRE:ConsumeClassicOpener(invite, name, face, maximum)
 end
 
 function DRE:HandleManualInviteRoll(invite, name, face, maximum)
-    if invite.syncOpening or not invite.whispered or GetTime() >= invite.expires or maximum ~= (invite.openingFace or 100)
+    if invite.syncOpening or not invite.whispered or GetTime() >= invite.expires
         or not self:IsSamePlayer(name, invite.target) then return end
+    if maximum ~= (invite.openingFace or 100) then
+        local instruction = not invite.openingFace and "First, type /roll 100 to decide who starts."
+            or (invite.openingFace == 1 and "Please type /roll 1 nearby to accept your win."
+                or ("Please type /roll " .. invite.openingFace .. " nearby to accept and take your turn."))
+        self:SendRollReminder(invite, instruction .. " Your previous roll wasn't counted.")
+        return
+    end
     self:WithdrawDuelInvite()
     local terms = {mode = "classic", manualOpponent = true}
     if not invite.openingFace then
@@ -367,12 +374,17 @@ end
 
 function DRE:HandleOpeningRollOff(game, name, face, maximum)
     local faces = game.rollOff
-    if maximum ~= game.currentRoll then return end
     local seat
     if self:IsSamePlayer(name, self:GetUnitPlayerName("player")) then seat = "player"
     elseif self:IsSamePlayer(name, game.target) then seat = "opponent"
     else return end
     if faces[seat] then return end
+    if maximum ~= game.currentRoll then
+        if seat == "opponent" then
+            self:SendRollReminder(game, "First, type /roll 100 to decide who starts. Your previous roll wasn't counted.")
+        end
+        return
+    end
     faces[seat] = face
     if seat == "player" then game.pendingRoll = nil end
     game.playerTurn = not faces.player
@@ -392,7 +404,7 @@ function DRE:HandleOpeningRollOff(game, name, face, maximum)
             game.playerTurn and self:GetUnitPlayerName("player") or game.target))
         local instruction = game.playerTurn and "I'll choose the starting number and roll first. Then roll my result."
             or "You go first! Pick a starting number and roll it, e.g. /roll 1000."
-        whisperRollOff(self, game.target, string.format("I rolled %d, you rolled %d. %s", faces.player, faces.opponent, instruction))
+        whisperRollOff(self, game.target, string.format("I rolled %d, you rolled %d. %s %s", faces.player, faces.opponent, instruction, classicRules))
         if game.playerTurn then self:PlayTurnSound() end
     end
     self:UpdateGameUIState(game.playerTurn and "ROLLING" or "WAITING_FOR_OPPONENT")

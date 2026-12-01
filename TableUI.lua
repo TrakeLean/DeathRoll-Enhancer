@@ -12,9 +12,9 @@ local ink = {0.99, 0.94, 0.86}
 local muted = {0.71, 0.67, 0.72}
 local edge = {bgFile = white, edgeFile = white, edgeSize = 1}
 local duelBannerHeight = 190
--- The two setup rows use 129 units in AceGUI Flow. Include rounding room
+-- The setup fields and the roll-off switch use 161 units in AceGUI Flow. Include rounding room
 -- above the scrollbar threshold as well as the title, banner gap and footer.
-local duelSetupSpace = 132 + 41 + 13 + 107
+local duelSetupSpace = 164 + 41 + 13 + 107
 DRE.tableWidth, DRE.tableHeight = 568, 516
 DRE.tableMinWidth, DRE.tableMinHeight = 500, 440
 
@@ -472,6 +472,9 @@ end
 
 local function switchWidget()
     local frame = CreateFrame("Button", nil, UIParent)
+    local divider = fill(frame, "ARTWORK", 0.42, 0.34, 0.38, 0.8)
+    divider:SetSize(1, 17)
+    divider:SetPoint("LEFT", 0, 0)
     local track = fill(frame, "ARTWORK", 0.24, 0.21, 0.26)
     track:SetPoint("RIGHT", -3, 0)
     track:SetSize(30, 13)
@@ -481,6 +484,15 @@ local function switchWidget()
     label:SetPoint("LEFT", 2, 0)
     label:SetPoint("RIGHT", track, "LEFT", -8, 0)
     local widget = {type = "DRETableSwitch", frame = frame}
+    function widget:SetDivider(visible)
+        divider:SetShown(visible)
+        label:SetPoint("LEFT", visible and 14 or 2, 0)
+    end
+    function widget:SetDisabled(value)
+        self.disabled = value
+        frame:SetEnabled(not value)
+        frame:SetAlpha(value and 0.48 or 1)
+    end
     function widget:SetLabel(value) label:SetText(value) end
     function widget:SetValue(value)
         self.value = value == true
@@ -494,12 +506,17 @@ local function switchWidget()
         self:SetLabel("")
         self:SetHeight(29)
         self:SetWidth(200)
+        self:SetDivider(false)
+        self:SetDisabled(false)
         self:SetValue(false)
     end
     frame:SetScript("OnClick", function()
+        if widget.disabled then return end
         widget:SetValue(not widget.value)
         widget:Fire("OnValueChanged", widget.value)
     end)
+    frame:SetScript("OnEnter", function() widget:Fire("OnEnter") end)
+    frame:SetScript("OnLeave", function() widget:Fire("OnLeave") end)
     return AceGUI:RegisterAsWidget(widget)
 end
 
@@ -509,7 +526,7 @@ AceGUI:RegisterWidgetType("DRETableInput", inputWidget, 1)
 AceGUI:RegisterWidgetType("DRETableDropdown", dropdownWidget, 1)
 AceGUI:RegisterWidgetType("DRETableDropdownField", dropdownField, 1)
 AceGUI:RegisterWidgetType("DRETableSection", sectionWidget, 1)
-AceGUI:RegisterWidgetType("DRETableSwitch", switchWidget, 1)
+AceGUI:RegisterWidgetType("DRETableSwitch", switchWidget, 3)
 AceGUI:RegisterWidgetType("DRETableMetric", metricWidget, 1)
 
 local function matchesUnit(unit, name)
@@ -1305,13 +1322,15 @@ function DRE:PrepareTableWindow(window, pages, sections)
             groupMotion:SetScript("OnUpdate", advanceGroupMotion)
         end
     end
-    function header:SetDuelPhase(phase, animate)
-        if self.phase ~= phase then
+    function header:SetDuelPhase(phase, animate, tradeWager)
+        if self.phase ~= phase or self.tradeWager ~= tradeWager then
             if phase ~= "result" then self:StopGestures() end
             self.phase = phase
+            self.tradeWager = tradeWager
             local titleFont = DAMAGE_TEXT_FONT or STANDARD_TEXT_FONT
             if titleFont then heading:SetFont(titleFont, phase == "active" and 17 or 31, "") end
-            local minHeight = phase == "setup" and duelBannerHeight + duelSetupSpace or DRE.tableMinHeight
+            local setupSpace = duelSetupSpace - (tradeWager and 64 or 0)
+            local minHeight = phase == "setup" and duelBannerHeight + setupSpace or DRE.tableMinHeight
             frame:SetResizeBounds(DRE.tableMinWidth, minHeight)
             if frame:GetHeight() < minHeight then window:SetHeight(minHeight) end
             self:AnchorStageText()
@@ -1361,6 +1380,8 @@ function DRE:PrepareTableWindow(window, pages, sections)
         groupSummary:SetShown(key == "group")
         heading:SetShown(key ~= "group")
         header:SetOpponent(nil)
+        local action = DRE.UI.duelWidgets and DRE.UI.duelWidgets.action
+        if action and GameTooltip and GameTooltip:IsOwned(action.control) then GameTooltip:Hide() end
         footer:ReleaseChildren()
         footer:SetAutoAdjustHeight(false)
         footer:SetHeight(44)

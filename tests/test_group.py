@@ -200,7 +200,10 @@ class GroupTests(unittest.TestCase):
             assert(DRE:RestartGroupRound())
             local current=DRE.groupRound
             assert(current~=round and current.turn==1 and current.currentRoll==100)
-            assert(DRE:RollGroupTurn())
+            assert(not DRE:RollGroupTurn())
+            groupRoll('Me',1,100) -- the cancelled request must drain first
+            assert(current.status=='active' and current.rollCount==0)
+            assert(current.pendingRoll)
             local pending=current.pendingRoll
             oldTimeout.callback()
             assert(current.pendingRoll==pending)
@@ -358,7 +361,7 @@ class GroupTests(unittest.TestCase):
             DRE:HandleTrackedTradeCompletion()
             assert((select(3,DRE:FindGameRecordById(alice))).goldAmount==0)
             assert(#DRE.db.profile.pendingTradeWagers==2)
-            DRE.tradeTracking={ownerGUID=playerGUID,partner='Carol',myGold=0,theirGold=5000}
+            DRE.tradeTracking={ownerGUID=playerGUID,partner='Carol',myGold=0,theirGold=5000,eligibleGames={[carol]=true}}
             DRE:HandleTrackedTradeCompletion()
             assert((select(3,DRE:FindGameRecordById(carol))).goldAmount==5000)
             assert(#DRE.db.profile.pendingTradeWagers==1)

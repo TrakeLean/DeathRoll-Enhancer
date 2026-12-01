@@ -11,6 +11,7 @@ local LSM = LibStub("LibSharedMedia-3.0", true)
 -- UI Manager
 DRE.UI = {}
 local UI = DRE.UI
+UI.tradeWagerHint = "A matching gold trade records the wager. Use /dr edit if the payment could belong to another game."
 
 local tableWidgets = {Frame = "DRETableWindow", Button = "DRETableButton", EditBox = "DRETableInput",
     InlineGroup = "DRETableSection", CheckBox = "DRETableSwitch", Dropdown = "DRETableDropdown"}
@@ -468,7 +469,7 @@ function DRE:CreateGameSection(container)
 
     if self:IsTradeWagerModeEnabled() then
         tradeWagerHelp = AceGUI:Create("Label")
-        tradeWagerHelp:SetText("Wager tracking is set to trades. Complete a gold trade after the game and the wager will be recorded automatically.")
+        tradeWagerHelp:SetText(UI.tradeWagerHint)
         tradeWagerHelp:SetFullWidth(true)
         tradeWagerHelp:SetColor(0.85, 0.82, 0.45)
         controlsGroup:AddChild(tradeWagerHelp)
@@ -2189,9 +2190,16 @@ function DRE:CreateSettingsSection(container)
     addToggle(challengeGroup, self.devDuel and "Send Challenge Invites" or "Send Challenge Whispers", self.db.profile.challengeSystem.sendWhisper, function(value)
         self.db.profile.challengeSystem.sendWhisper = value
     end)
-    addToggle(challengeGroup, "Track Wager From Completed Trade", self.db.profile.challengeSystem.trackWagerByTrade, function(value)
-        self:SetTradeWagerModeEnabled(value)
-    end)
+    if self.devDuel then
+        addToggle(challengeGroup, "Show addon name in whispers", self.db.profile.challengeSystem.showWhisperAddonName ~= false, function(value)
+            self.db.profile.challengeSystem.showWhisperAddonName = value
+        end)
+    end
+    if not self.devDuel then
+        addToggle(challengeGroup, "Track Wager From Completed Trade", self.db.profile.challengeSystem.trackWagerByTrade, function(value)
+            self:SetTradeWagerModeEnabled(value)
+        end)
+    end
     addRollField(challengeGroup, "Minimum Roll for Popups",
         function() return self.db.profile.challengeSystem.minRollThreshold end,
         function(value) self.db.profile.challengeSystem.minRollThreshold = value end)
@@ -2715,7 +2723,7 @@ function DRE:UpdateWagerInputMode()
 
     if UI.tradeWagerHelp then
         if isTradeMode then
-            UI.tradeWagerHelp:SetText("Wager tracking is set to trades. Complete a gold trade after the game and the wager will be recorded automatically.")
+            UI.tradeWagerHelp:SetText(UI.tradeWagerHint)
             UI.tradeWagerHelp:SetColor(0.85, 0.82, 0.45)
         else
             UI.tradeWagerHelp:SetText("")
@@ -2751,11 +2759,9 @@ function DRE:HandleGameButtonClick()
 end
 
 function DRE:AcceptObservedChallenge(observed)
-    if self:HasActiveGame() or (self.devDuel and self.pendingChallenge) then return false end
-    local accepted = self.devDuel and self.acceptedChallenge
-    local target = accepted and accepted.sender or self:GetUnitPlayerName("target")
+    if self:HasActiveGame() or (self.devDuel and (self.pendingChallenge or self.acceptedChallenge)) then return false end
+    local target = self:GetUnitPlayerName("target")
     if not observed or not self:IsSamePlayer(observed.playerName, target)
-        or (accepted and observed ~= accepted.opener)
         or not observed.timestamp or GetTime() - observed.timestamp > (self.recentRollTimeWindow or 60) then
         UI.recentTargetRoll, UI.incomingChallenge = nil, nil
         self:UpdateChallengeButtonText()
@@ -2764,26 +2770,10 @@ function DRE:AcceptObservedChallenge(observed)
     end
     local trackTrade = self:IsTradeWagerModeEnabled()
     local wager = self:CalculateWagerFromUI()
-    if accepted then
-        trackTrade = accepted.trackTrade
-        wager = trackTrade and 0 or accepted.wager
-    end
     local valid, reason = self:ValidateGameInputs(target, observed.maxRoll, wager)
     if not valid then self:Print(reason); return false end
     if not self:IsBoundedInteger(observed.roll, 1, observed.maxRoll) then return false end
-    if accepted and accepted.double and not self:MatchesDoubleOffer(accepted, target, "Won") then
-        self.acceptedChallenge = nil
-        self:ClearRecentRollsForPlayer(target)
-        self:RefreshDuel()
-        return false
-    end
-    if accepted and accepted.mode and accepted.mode ~= "classic" then
-        if not self:StartActualGame(target, observed.maxRoll, wager, nil, trackTrade, accepted) then return false end
-        self:HandleGameRoll(target, observed.roll, observed.maxRoll)
-        if self.gameState and self.gameState.playerTurn then self:PerformRoll() end
-        return true
-    end
-    if not self:StartActualGame(target, observed.maxRoll, wager, observed.roll, trackTrade, accepted or nil) then return false end
+    if not self:StartActualGame(target, observed.maxRoll, wager, observed.roll, trackTrade) then return false end
     self:AddRollToHistory(target, observed.roll, observed.maxRoll, false, nil)
     if observed.roll == 1 then
         self:HandleGameEnd(target, "WIN", wager, observed.maxRoll)
@@ -2794,7 +2784,6 @@ function DRE:AcceptObservedChallenge(observed)
 end
 
 function DRE:AcceptIncomingChallenge()
-    if self.devDuel and self.acceptedChallenge then return self:AcceptObservedChallenge(self.acceptedChallenge.opener) end
     local challenge = UI.incomingChallenge
     if not challenge then return false end
     return self:AcceptObservedChallenge({ playerName = challenge.player, roll = challenge.roll,
@@ -2813,7 +2802,7 @@ end
 
 -- Start the challenge flow
 function DRE:StartChallengeFlow()
-    if self:HasActiveGame() or self.disabled or (self.devDuel and self.pendingChallenge) then return false end
+    if self:HasActiveGame() or self.disabled or (self.devDuel and (self.pendingChallenge or self.acceptedChallenge)) then return false end
     local target = DRE:GetUnitPlayerName("target")
     if not target then
         self:Print("Please target a player whose name is available to the addon.")
@@ -2891,6 +2880,15 @@ function DRE:PerformRoll()
         return false
     end
     if not self:IsBoundedInteger(game.currentRoll, 1, self.MAX_ROLL) then return false end
+    local opener = self:GetPendingClassicOpener(game.currentRoll)
+    if opener then
+        local range = game.currentRoll
+        opener.afterOpener = function()
+            if self.gameState == game and game.currentRoll == range then self:PerformRoll() end
+        end
+        self:Print("Waiting for your previous opening roll before rolling again.")
+        return false
+    end
     local request, range = {}, game.currentRoll
     game.pendingRoll = request
     self:UpdateGameUIState("WAITING_FOR_ROLL_RESULT")

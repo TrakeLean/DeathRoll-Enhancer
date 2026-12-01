@@ -5,6 +5,32 @@ from lupa.lua51 import lua_type
 from test_addon import ROOT, MODULES, LuaRuntime, runtime
 
 
+def relay_opening(first, second):
+    """Deliver start coordination while retaining unrelated queued packets."""
+    for _ in range(20):
+        delivered = False
+        for source, destination in ((first, second), (second, first)):
+            packet = source.lua.eval("""
+                (function()
+                    for index, packet in ipairs(addonPackets) do
+                        if packet[2]:find(':DEATHROLL_START$', 1)
+                            or packet[2]:find(':DEATHROLL_START_READY$', 1)
+                            or packet[2]:find(':DEATHROLL_OPEN:', 1, true) then
+                            return table.remove(addonPackets,index)
+                        end
+                    end
+                end)()
+            """)
+            if packet is not None:
+                delivered = True
+                destination.lua.globals().fire(
+                    'CHAT_MSG_ADDON', packet[1], packet[2], packet[3],
+                    source.lua.eval("DRE:GetUnitPlayerName('player')"))
+        if not delivered:
+            return
+    raise AssertionError("Opening coordination did not settle")
+
+
 class ForeverDuelTests(unittest.TestCase):
     def setUp(self):
         self.lua = runtime("""
@@ -17,8 +43,10 @@ class ForeverDuelTests(unittest.TestCase):
             local events = {}
             function DRE:RegisterEvent(name, method) events[name] = assert(self[method or name]) end
             function fire(name, ...) events[name](DRE, name, ...) end
+            local offerSerial = 0
             function receiveOffer(wager, mode)
-                local payload = string.rep('a', 22) .. ':Alice Jones:DEATHROLL_CHALLENGE:100:' .. wager .. ':' .. mode
+                offerSerial = offerSerial + 1
+                local payload = string.format('%022x', offerSerial) .. ':Alice Jones:DEATHROLL_CHALLENGE:100:' .. wager .. ':' .. mode
                 fire('CHAT_MSG_ADDON', 'DREInvite2', payload, 'WHISPER', 'Alice Jones')
             end
             addonPackets = {}
@@ -76,6 +104,12 @@ class ForeverDuelTests(unittest.TestCase):
                 widget.callbacks.OnClick(widget)
             end
             function action() click(widgets().action) end
+            function fallbackTimer()
+                for i = #timers, 1, -1 do
+                    if timers[i].delay == 3 then return timers[i].callback end
+                end
+                error('missing fallback timer')
+            end
             function roll(who, value, high)
                 fire('CHAT_MSG_SYSTEM', who .. ' rolls ' .. value .. ' (1-' .. high .. ')')
             end
@@ -237,12 +271,11 @@ class ForeverDuelTests(unittest.TestCase):
                     click(DRE.dialogWindow.acceptButton)
                     assert(widgets().mode.disabled and widgets().mode:GetValue() == '{mode}')
                     roll('Alice Jones',{face},100)
-                    action()
                     if '{mode}' == 'cursed7' then
                         assert(DRE.UI.duelResult.result == 'Won' and not DRE.gameState)
                     else
                         local g = DRE.gameState
-                        assert(g.mode == '{mode}' and g.currentRoll == 100 and g.playerTurn and g.pendingRoll)
+                        assert(g.mode == '{mode}' and g.currentRoll == 100 and g.playerTurn and not g.pendingRoll)
                         if '{mode}' == 'twoLives' then assert(g.score.opponent == 1)
                         else assert(g.firstFace == 1 and g.score.player == 0) end
                         assert(not next(DRE.db.profile.history))
@@ -259,11 +292,12 @@ class ForeverDuelTests(unittest.TestCase):
             self.assertIsNotNone(packet)
             sender = src.lua.eval("DRE:GetUnitPlayerName('player')")
             dst.lua.globals().fire('CHAT_MSG_ADDON', packet[1], packet[2], packet[3], sender)
+            relay_opening(src, dst)
 
         def opener(face):
             for client in (self, peer):
                 client.check(f"roll('Me Smith',{face},100)")
-            peer.check("action()")
+            relay_opening(self, peer)
 
         self.check("""
             DRE:SetTradeWagerModeEnabled(false)
@@ -764,7 +798,7 @@ class ForeverDuelTests(unittest.TestCase):
             local midway = tableFrame:GetHeight()
             assert(math.abs(midway - 228) < 0.001)
             DRE:CancelCurrentGame()
-            assert(tableFrame:GetHeight() == 223) -- reserve both setup rows immediately
+            assert(tableFrame:GetHeight() == 191) -- reserve the setup fields and roll-off switch immediately
             tick(0.14)
             assert(tableFrame:GetHeight() < midway and tableFrame:GetHeight() > 190)
             tick(1)
@@ -1021,14 +1055,14 @@ class ForeverDuelTests(unittest.TestCase):
             window:SetWidth(510)
             window:SetHeight(440)
             DRE:SelectMainSection('deathroll')
-            assert(widgets().phase == 'setup' and window:GetWidth() == 510 and window:GetHeight() == 483)
+            assert(widgets().phase == 'setup' and window:GetWidth() == 510 and window:GetHeight() == 451)
             action()
             DRE:SelectMainSection('history')
             window:SetHeight(440)
             DRE:SelectMainSection('deathroll')
             assert(widgets().phase == 'active' and window:GetHeight() == 440)
             DRE:CancelCurrentGame()
-            assert(widgets().phase == 'setup' and window:GetHeight() == 483)
+            assert(widgets().phase == 'setup' and window:GetHeight() == 451)
         """)
 
     def test_bundled_ace_layout_and_widget_pool(self):
@@ -1102,6 +1136,10 @@ class ForeverDuelTests(unittest.TestCase):
                 pane:OnWidthSet(width)
                 pane:DoLayout()
                 checkGoldButton()
+                local switches = DRE.UI.duelWidgets
+                local anchor = switches.tradeWagerToggle.frame.points.TOPLEFT
+                assert(anchor[1] == switches.rollOff.frame and anchor[2] == 'TOPRIGHT')
+                assert(switches.rollOff.frame.width + switches.tradeWagerToggle.frame.width == width)
                 assert(DRE.UI.copperEdit.frame.points.TOPLEFT[1] == DRE.UI.silverEdit.frame)
                 assert(pane.content:GetHeight() + 2 < available and not pane.scrollBarShown,
                     string.format('Setup at width %g needs %g, available %g', width, pane.content:GetHeight(), available))
@@ -1119,7 +1157,7 @@ class ForeverDuelTests(unittest.TestCase):
             assert(tableFrame:GetHeight() > 190 and tableFrame:GetHeight() < 266)
             assert(content.points.TOPLEFT == anchor)
             DRE:CancelCurrentGame()
-            assert(DRE.UI.duelWidgets.phase=='setup' and #DRE.UI.tableFooter.children==1)
+            assert(DRE.UI.duelWidgets.phase=='setup' and DRE.UI.tableFooter.children[1]==DRE.UI.duelWidgets.action)
             checkGoldButton()
             DRE:SelectMainSection('group')
             local form = assert(DRE.UI.groupWidgets.form)
@@ -1527,15 +1565,19 @@ class ForeverDuelTests(unittest.TestCase):
         """)
 
     def test_fixed_invite_then_opening_roll(self):
-        self.check("""
+        self.check(r"""
             DRE.db.profile.challengeSystem.trackWagerByTrade = false
             DRE:ShowMainWindow('group')
             receiveOffer(500, 'fixed')
             click(DRE.dialogWindow.acceptButton)
             assert(widgets().action.disabled and DRE.UI.silverEdit:GetText() == '5')
+            DRE:ShowMainWindow('group')
+            local accepted = assert(DRE.acceptedChallenge)
+            assert(not DRE:StartGroupRound('Me Smith\nAlice Jones', 100, 'NONE'))
+            assert(DRE.acceptedChallenge == accepted and not DRE:IsGroupRoundActive())
             roll('Alice Jones',40,100)
-            assert(widgets().action:GetText() == 'Accept opening roll')
-            action()
+            DRE:ShowMainWindow('deathroll')
+            assert(widgets().action:GetText() == 'Roll 1–40' and not DRE.gameState.pendingRoll)
             assert(DRE.gameState.currentRoll == 40 and DRE.gameState.wager == 500)
             roll('Me Smith',1,40)
             assert(widgets().phase == 'result' and payment():find('5s'))
@@ -1546,19 +1588,19 @@ class ForeverDuelTests(unittest.TestCase):
             local id = string.rep('a', 22)
             fire('CHAT_MSG_ADDON', 'DREInvite2', id .. ':Alice Jones:DEATHROLL_CHALLENGE:100:0:trade', 'WHISPER', 'Alice Jones')
             click(DRE.dialogWindow.acceptButton)
-            roll('Alice Jones', 39, 100)
-            roll('Alice Jones', 12, 50)
-            assert(not widgets().action.disabled and widgets().observed.roll == 39, 'the later 1-50 roll hid the opener')
             DRE:SelectMainSection('history')
             units.target = {'Alice', 'Smith'}
+            roll('Alice Smith', 1, 100)
+            roll('Alice Jones', 12, 50)
+            assert(DRE.acceptedChallenge and not DRE.gameState)
+            roll('Alice Jones', 39, 100)
             for maximum = 20, 35 do roll('Alice Jones', 2, maximum) end
             roll('Alice Smith', 1, 100)
             roll('Alice Jones', 1, 100)
             DRE:SelectMainSection('deathroll')
-            assert(widgets().observed.roll == 39 and widgets().detail.text:find('Alice Jones', 1, true))
-            action()
+            assert(widgets().action:GetText() == 'Roll 1–39' and not widgets().action.disabled)
             assert(DRE.gameState.target == 'Alice Jones' and DRE.gameState.initialRoll == 100)
-            assert(DRE.gameState.currentRoll == 39 and DRE.gameState.pendingRoll and not next(DRE.db.profile.history))
+            assert(DRE.gameState.currentRoll == 39 and not DRE.gameState.pendingRoll and not next(DRE.db.profile.history))
         """)
 
     def test_slash_responses_close_the_invite_and_reply_once(self):
@@ -1586,19 +1628,18 @@ class ForeverDuelTests(unittest.TestCase):
                     click(window.cancelButton)
                 """)
 
-    def test_accepted_opener_survives_wrong_range_and_expires(self):
+    def test_accepted_invite_expires_before_a_late_opener(self):
         self.check("""
             receiveOffer(0, 'fixed')
             DRE:SlashCommand('accept')
-            roll('Alice Jones', 39, 100)
-            clock = clock + 1
             roll('Alice Jones', 12, 50)
-            local opener = assert(widgets().observed)
-            assert(opener.roll == 39 and not widgets().action.disabled)
-            clock = opener.timestamp + 61
-            DRE:RefreshDuel()
-            assert(not widgets().observed and widgets().action.disabled)
-            assert(not DRE:AcceptObservedChallenge(opener) and not DRE.gameState)
+            assert(widgets().action.disabled and not DRE.gameState)
+            clock = clock + 60
+            roll('Alice Jones', 1, 100)
+            assert(not DRE.acceptedChallenge and not DRE.gameState and not next(DRE.db.profile.history))
+            assert(widgets().action:GetText() == 'Challenge' and #rolls == 0)
+            roll('Alice Jones', 39, 100)
+            assert(widgets().action:GetText() == 'Accept opening roll' and not DRE.gameState)
         """)
 
     def test_slash_reply_retires_combat_deferred_popup(self):
@@ -1644,6 +1685,7 @@ class ForeverDuelTests(unittest.TestCase):
             self.assertIsNotNone(packet)
             self.assertEqual((packet[1], packet[3], packet[4]), ('DREInvite2', 'WHISPER', target))
             dest.lua.globals().fire('CHAT_MSG_ADDON', packet[1], packet[2], packet[3], sender + '-LocalRealm')
+            relay_opening(source, dest)
             return packet[2]
 
         for button, notice in [('cancelButton', 'declined'), ('acceptButton', 'accepted')]:
@@ -1660,12 +1702,14 @@ class ForeverDuelTests(unittest.TestCase):
                 other.lua.globals().fire('CHAT_MSG_ADDON', prefix, packet, channel, sender)
                 other.check('assert(not DRE.pendingChallenge and not DRE.activeDialog)')
             deliver(self, other, 'Me Smith', 'Alice Jones')
+            receipt = deliver(other, self, 'Alice Jones', 'Me Smith')
+            self.assertTrue(receipt.endswith(':DEATHROLL_RECEIVED'))
+            self.check("fallbackTimer()(); assert(#sent == 0 and not DRE.gameState)")
             other.check("""
                 assert(DRE.dialogWindow.frame:IsShown() and DRE.dialogWindow.inviteBanner:IsShown())
                 assert(DRE.pendingChallenge.sender == 'Me Smith' and DRE.pendingChallenge.roll == 100)
             """)
             if notice == 'declined':
-                self.check("roll('Me Smith', 1, 100)")
                 other.check("""
                     units.target = {'Me', 'Smith'}
                     DRE:ShowMainWindow('deathroll')
@@ -1693,17 +1737,32 @@ class ForeverDuelTests(unittest.TestCase):
                 """)
                 other.check("""
                     assert(DRE.acceptedChallenge.sender == 'Me Smith' and DRE.UI.mainWindow.frame:IsShown())
-                    units.target = {'Me', 'Smith'}
-                    fire('PLAYER_TARGET_CHANGED')
+                    units.target = nil
+                    DRE.UI.mainWindow:Hide()
                     roll('Me Smith', 40, 100)
-                    action()
-                    assert(DRE.gameState.currentRoll == 40 and #sent == 0)
+                    assert(not DRE.gameState)
                 """)
-                self.check("roll('Me Smith', 40, 100); roll('Alice Jones', 1, 40)")
-                other.check("roll('Alice Jones', 1, 40)")
-                for client, outcome in [(self, 'Won'), (other, 'Lost')]:
+                self.check("roll('Me Smith', 40, 100); assert(not DRE.gameState.playerTurn)")
+                relay_opening(self, other)
+                other.check("""
+                    assert(DRE.gameState.playerTurn and not DRE.gameState.pendingRoll)
+                    for _, timer in ipairs(timers) do
+                        if timer.delay == 0.1 or timer.delay == 60 then timer.callback() end
+                    end
+                    assert(DRE.gameState.currentRoll == 40 and #rolls == 0 and #sent == 0)
+                """)
+                for client in (self, other):
+                    client.check("roll('Alice Jones', 14, 40); roll('Me Smith', 1, 14)")
+                other.check("DRE:ShowMainWindow('deathroll')")
+                match_id = reply.split(':', 1)[0]
+                for client, opponent, outcome in [(self, 'Alice Jones', 'Lost'), (other, 'Me Smith', 'Won')]:
                     client.check(f"""
+                        assert(not DRE.gameState)
                         assert(widgets().phase == 'result' and DRE.UI.duelResult.result == '{outcome}')
+                        local history = DRE.db.profile.history['{opponent}'].recentGames
+                        assert(#history == 1 and history[1].result == '{outcome}')
+                        assert(history[1].matchId == '{match_id}' and history[1].mode == 'classic')
+                        assert(history[1].initialRoll == 100 and history[1].goldAmount == 0)
                         assert(#DRE.db.profile.pendingTradeWagers == 1)
                     """)
 
@@ -1712,6 +1771,7 @@ class ForeverDuelTests(unittest.TestCase):
             DRE.db.profile.challengeSystem.sendWhisper = true
             action()
             local first = DRE.outgoingChallenge
+            local firstFallback = fallbackTimer()
             local timeout = timers[#timers].callback
             action()
             assert(not DRE.outgoingChallenge and addonPackets[2][2]:match(':DEATHROLL_WITHDRAW$'))
@@ -1721,9 +1781,10 @@ class ForeverDuelTests(unittest.TestCase):
                 fire('CHAT_MSG_ADDON', 'DREInvite2', id .. ':' .. name .. ':DEATHROLL_ACCEPT', 'WHISPER', name)
             end
             timeout()
+            firstFallback()
             accept(first.id, first.target)
             accept(second.id, 'Other Player')
-            assert(DRE.outgoingChallenge == second and not DRE.gameState)
+            assert(DRE.outgoingChallenge == second and not DRE.gameState and #sent == 0)
             clock = second.expires
             accept(second.id, second.target)
             assert(not DRE:HasActiveGame() and #rolls == 0 and not next(DRE.db.profile.history))
@@ -1731,11 +1792,11 @@ class ForeverDuelTests(unittest.TestCase):
 
     def test_withdrawal_retires_only_its_own_popup_or_accepted_invite(self):
         self.check("""
-            local id = string.rep('a', 22)
             local function packet(key, message)
                 fire('CHAT_MSG_ADDON', 'DREInvite2', key .. ':Alice Jones:' .. message, 'WHISPER', 'Alice Jones')
             end
             for _, acceptFirst in ipairs({false, true}) do
+                local id = string.rep(acceptFirst and 'c' or 'a', 22)
                 packet(id, 'DEATHROLL_CHALLENGE:100:0:trade')
                 packet(string.rep('b', 22), 'DEATHROLL_WITHDRAW')
                 assert(DRE.activeDialog and DRE.pendingChallenge.inviteId == id)
@@ -1749,17 +1810,190 @@ class ForeverDuelTests(unittest.TestCase):
             end
         """)
 
-    def test_silent_invite_rejected_by_client_never_falls_back_to_chat(self):
+    def test_whispered_challenge_uses_plain_roll_then_opponents_chosen_opener(self):
+        self.check("""
+            DRE.db.profile.challengeSystem.sendWhisper = true
+            DRE:SetTradeWagerModeEnabled(false)
+            DRE.UI.rollEdit:SetText('500')
+            DRE.UI.goldEdit:SetText('12')
+            assert(widgets().action:GetText() == 'Challenge' and DRE.UI.tableFooter.children[1] == widgets().action)
+            action()
+            local invite = assert(DRE.outgoingChallenge)
+            roll('Alice Jones',1,100)
+            assert(#sent == 0 and not DRE.gameState and not next(DRE.db.profile.history))
+            units.target = {'Other','Player'}
+            fire('PLAYER_TARGET_CHANGED')
+            local fallback = fallbackTimer()
+            fallback()
+            fallback()
+            assert(#sent == 1 and sent[1][2] == 'WHISPER' and sent[1][4] == 'Alice Jones')
+            assert(sent[1][1]:find('12g', 1, true) and sent[1][1]:find('type /roll.', 1, true))
+            fire('CHAT_MSG_WHISPER','yes','Alice Jones')
+            roll('Other Player',99,100)
+            roll('Alice Jones',1,500)
+            assert(#rolls == 0 and DRE.outgoingChallenge == invite)
+            roll('Alice Jones',84,100)
+            assert(not DRE.outgoingChallenge and addonPackets[2][2]:match(':DEATHROLL_WITHDRAW$'))
+            fire('CHAT_MSG_ADDON','DREInvite2',invite.id..':Alice Jones:DEATHROLL_ACCEPT','WHISPER','Alice Jones')
+            fallback()
+            for _, timer in ipairs(timers) do if timer.delay == 0.1 then timer.callback() end end
+            assert(#sent == 1 and #rolls == 1 and rolls[1][2] == 100)
+            assert(widgets().heading:GetText() == 'Opening roll-off')
+            roll('Other Player',499,500)
+            roll('Alice Jones',499,499)
+            roll('Alice Jones',99,100)
+            roll('Me Smith',1,100)
+            assert(DRE.gameState.awaitingOpeningRoll and not DRE.gameState.playerTurn)
+            assert(sent[2][1]:find('You go first!', 1, true) and sent[2][4] == 'Alice Jones')
+            roll('Me Smith',1,1000)
+            roll('Alice Jones',1,1)
+            assert(DRE.gameState.awaitingOpeningRoll)
+            assert(not next(DRE.db.profile.history) and DRE.gameState.suspiciousRollCount == 0)
+            roll('Alice Jones',712,1000)
+            assert(DRE.gameState.initialRoll == 1000 and widgets().action:GetText() == 'Roll 1–712')
+            roll('Alice Jones',1,1000)
+            assert(DRE.gameState.currentRoll == 712 and DRE.gameState.playerTurn)
+            action()
+            roll('Me Smith',4,712)
+            roll('Alice Jones',1,4)
+            assert(widgets().phase == 'result' and DRE.UI.duelResult.result == 'Won')
+            assert(DRE.db.profile.history['Alice Jones'].wins == 1 and DRE.UI.duelResult.wager == 120000 and DRE.UI.duelResult.initialRoll == 1000)
+        """)
+
+    def test_local_winner_can_open_with_a_native_roll_and_lose_on_the_first_face(self):
+        self.check("""
+            DRE.db.profile.challengeSystem.sendWhisper = true
+            DRE.emoteSyncEnabled = true
+            action()
+            fallbackTimer()()
+            roll('Alice Jones',1,100)
+            roll('Me Smith',2,100)
+            local game = assert(DRE.gameState)
+            assert(game.playerTurn and game.awaitingOpeningRoll and not game.emoteRound.opener)
+            roll('Alice Jones',1,999999)
+            assert(not next(DRE.db.profile.history))
+            roll('Me Smith',1,999999)
+            assert(not DRE.gameState and DRE.UI.duelResult.result == 'Lost' and DRE.UI.duelResult.initialRoll == 999999)
+            assert(game.emoteRound.opener == 1 and game.emoteRound.maximum == 999999)
+            assert(#DRE.db.profile.pendingTradeWagers == 1 and DRE.db.profile.history['Alice Jones'].losses == 1)
+        """)
+
+    def test_older_addon_can_accept_after_whisper_and_blocked_whisper_keeps_popup(self):
+        self.check("""
+            DRE.db.profile.challengeSystem.sendWhisper = true
+            DRE.UI.rollEdit:SetText('200')
+            action()
+            local invite = assert(DRE.outgoingChallenge)
+            for _, blocked in ipairs({true,false}) do
+                C_ChatInfo.InChatMessagingLockdown = function() return blocked end
+                fallbackTimer()()
+                assert(DRE.outgoingChallenge == invite and #sent == (blocked and 0 or 1))
+                fire('CHAT_MSG_ADDON','DREInvite2',invite.id..':Alice Jones:DEATHROLL_ACCEPT','WHISPER','Alice Jones')
+                assert(not DRE.outgoingChallenge and DRE.gameState.trackWagerByTrade and DRE.gameState.pendingRoll)
+                DRE:CancelCurrentGame()
+                if blocked then action(); invite = assert(DRE.outgoingChallenge) end
+            end
+            assert(not sent[1][1]:find('final trade', 1, true))
+        """)
+
+    def test_cancelling_a_tied_opening_roll_off_retires_its_queued_roll(self):
+        self.check("""
+            DRE.db.profile.challengeSystem.sendWhisper = true
+            action()
+            fallbackTimer()()
+            roll('Alice Jones',42,100)
+            roll('Me Smith',42,100)
+            assert(DRE.gameState.rollOff and DRE.gameState.pendingRoll)
+            DRE:SlashCommand('cancel')
+            for _, timer in ipairs(timers) do
+                if timer.delay == 0.1 or timer.delay == 3.2 then timer.callback() end
+            end
+            assert(not DRE:HasActiveGame() and widgets().phase == 'setup' and #rolls == 0)
+            assert(not next(DRE.db.profile.history) and #(DRE.db.profile.pendingTradeWagers or {}) == 0)
+        """)
+
+    def test_receipts_and_roll_offs_are_bound_to_the_current_invitation(self):
+        self.check("""
+            DRE.db.profile.challengeSystem.enabled = false
+            receiveOffer(0, 'trade:classic')
+            assert(#addonPackets == 1 and addonPackets[1][2]:match(':DEATHROLL_RECEIVED$'))
+            assert(not DRE.pendingChallenge and not DRE.activeDialog)
+            DRE.db.profile.challengeSystem.sendWhisper = true
+            action()
+            local invite = assert(DRE.outgoingChallenge)
+            local function receipt(id, name)
+                fire('CHAT_MSG_ADDON','DREInvite2',id..':'..name..':DEATHROLL_RECEIVED','WHISPER',name)
+            end
+            receipt(invite.id, 'Someone Else')
+            receipt(string.rep('f',22), invite.target)
+            fallbackTimer()()
+            assert(invite.whispered and #sent == 1)
+            clock = invite.expires
+            roll(invite.target,17,100)
+            assert(not DRE.gameState and not next(DRE.db.profile.history))
+            timers[#timers].callback()
+            assert(not DRE:HasActiveGame() and not next(DRE.db.profile.history))
+            action()
+            roll(invite.target,17,100)
+            assert(not DRE.outgoingChallenge.whispered and not DRE.gameState)
+            fallbackTimer()()
+            action()
+            roll(invite.target,17,100)
+            assert(not DRE:HasActiveGame())
+        """)
+
+    def test_cancelled_whisper_cannot_accept_a_different_wager(self):
+        self.check("""
+            DRE.db.profile.challengeSystem.sendWhisper = true
+            DRE:SetTradeWagerModeEnabled(false)
+            DRE.UI.goldEdit:SetText('1')
+            action()
+            fallbackTimer()()
+            local old = assert(DRE.outgoingChallenge)
+            action()
+            assert(sent[2][1]:find('cancelled', 1, true) and sent[2][4] == 'Alice Jones')
+            DRE.UI.goldEdit:SetText('10')
+            action()
+            assert(not DRE.outgoingChallenge)
+            roll('Alice Jones', 54, 100)
+            assert(not DRE.gameState and not next(DRE.db.profile.history))
+            clock = old.expires + 1
+            assert(DRE:InviteToDuel('Alice Jones', 100, 100000, false))
+            fallbackTimer()()
+            assert(sent[3][1]:find('10g', 1, true))
+        """)
+
+    def test_unavailable_addon_channel_uses_whisper_and_honors_chat_lockdown(self):
         self.check("""
             DRE.db.profile.challengeSystem.sendWhisper = true
             DRE.Print = function(_, text) lastNotice = text end
             C_ChatInfo.SendAddonMessage = function() return 3 end
             action()
-            assert(not DRE:HasActiveGame() and #rolls == 0 and not next(DRE.db.profile.history))
-            assert(not DRE:SendChallengeWhisper('Alice Jones', 100, 0) and lastNotice:find('not sent'))
+            assert(DRE.outgoingChallenge.whispered and #sent == 1 and #rolls == 0 and not next(DRE.db.profile.history))
+            roll('Alice Jones',1,100)
+            roll('Me Smith',1,100)
+            assert(DRE.gameState.rollOff and DRE.gameState.pendingRoll and not next(DRE.db.profile.history))
+            assert(sent[2][1]:find('Tied at 1!',1,true))
+            roll('Me Smith',83,100)
+            assert(widgets().action.disabled and not DRE:PerformRoll())
+            roll('Alice Jones',51,100)
+            assert(widgets().action:GetText() == 'Roll to start' and not widgets().action.disabled)
+            widgets().openingRange:SetText('1')
+            action()
+            assert(not DRE.gameState.pendingRoll and DRE.gameState.awaitingOpeningRoll)
+            widgets().openingRange:SetText('20000')
+            action()
+            for _, timer in ipairs(timers) do if timer.delay == 0.1 then timer.callback() end end
+            assert(#rolls == 1 and rolls[1][2] == 20000)
+            roll('Me Smith',40,20000)
+            roll('Alice Jones',1,40)
+            assert(DRE.UI.duelResult.result == 'Won' and #DRE.db.profile.pendingTradeWagers == 1)
+            action()
             C_ChatInfo.RegisterAddonMessagePrefix = function() return 2 end
             DRE:EnableDuelMessages()
-            assert(not DRE:SendChallengeWhisper('Alice Jones', 100, 0) and #sent == 0)
+            C_ChatInfo.InChatMessagingLockdown = function() return true end
+            action()
+            assert(not DRE:HasActiveGame() and lastNotice:find('Could not whisper') and #sent == 3)
         """)
 
     def test_challenge_banner_and_buttons_on_reused_dialog(self):
@@ -1942,7 +2176,7 @@ class ForeverDuelTests(unittest.TestCase):
                     assert(DRE:InviteToDuel('Alice Jones', 100, amount, false))
                 """)
                 packet = self.lua.eval('table.remove(addonPackets, 1)')
-                self.assertTrue(packet[2].endswith(f':100:{amount}:fixed'))
+                self.assertTrue(packet[2].endswith(f':100:{amount}:fixed:classic'))
                 other.lua.globals().fire('CHAT_MSG_ADDON', packet[1], packet[2], packet[3], 'Me Smith')
                 other.lua.globals().amount = amount
                 other.check("""
@@ -1951,8 +2185,15 @@ class ForeverDuelTests(unittest.TestCase):
                     DRE:SlashCommand('accept')
                     DRE:SetTradeWagerModeEnabled(false)
                     DRE:SetTradeWagerModeEnabled(true)
-                    roll('Me Smith', 1, 100)
-                    action()
+                """)
+                while other.lua.eval('#addonPackets') > 0:
+                    reply = other.lua.eval('table.remove(addonPackets,1)')
+                    self.lua.globals().fire('CHAT_MSG_ADDON', reply[1], reply[2], reply[3], 'Alice Jones')
+                relay_opening(self, other)
+                for current in (self, other):
+                    current.check("roll('Me Smith',1,100)")
+                relay_opening(self, other)
+                other.check("""
                     assert(DRE.UI.duelResult.wager == amount and #(DRE.db.profile.pendingTradeWagers or {}) == 0)
                 """)
                 self.check("DRE:WithdrawDuelInvite(); addonPackets = {}")
@@ -1961,14 +2202,23 @@ class ForeverDuelTests(unittest.TestCase):
     def test_change_wager_setting_refreshes_open_duel_and_preserves_draft(self):
         self.check("""
             assert(widgets().tradeWager and not DRE.UI.goldEdit)
-            DRE:SetTradeWagerModeEnabled(false)
+            assert(widgets().tradeWagerToggle:GetValue())
+            widgets().tradeWagerToggle.frame:GetScript('OnClick')()
             assert(not widgets().tradeWager and DRE.UI.goldEdit)
             DRE.UI.goldEdit:SetText('17')
+            DRE.UI.silverEdit:SetText('34')
+            DRE.UI.copperEdit:SetText('56')
             DRE.UI.rollEdit:SetText('351')
-            DRE:SetTradeWagerModeEnabled(true)
+            widgets().tradeWagerToggle.frame:GetScript('OnClick')()
             assert(not DRE.UI.goldEdit and widgets().detail.text == 'Wager from trade')
-            DRE:SetTradeWagerModeEnabled(false)
+            assert(widgets().tradeWagerToggle:GetValue() and #DRE.UI.duelPane.children == 5)
+            widgets().tradeWagerToggle.frame:GetScript('OnClick')()
             assert(DRE.UI.goldEdit:GetText() == '17' and DRE.UI.rollEdit:GetText() == '351')
+            assert(DRE.UI.silverEdit:GetText() == '34' and DRE.UI.copperEdit:GetText() == '56')
+            receiveOffer(0, 'trade')
+            assert(widgets().tradeWagerToggle.disabled)
+            click(DRE.dialogWindow.acceptButton)
+            assert(widgets().tradeWagerToggle.disabled and widgets().tradeWagerToggle:GetValue())
         """)
 
     def test_trade_mode_invite_and_unrelated_older_opener(self):
@@ -1985,7 +2235,6 @@ class ForeverDuelTests(unittest.TestCase):
             assert(widgets().action.disabled)
             roll('Alice Jones',39,100)
             assert(not widgets().action.disabled)
-            action()
             assert(DRE.gameState.currentRoll == 39 and DRE.gameState.trackWagerByTrade)
             roll('Me Smith',1,39)
             assert(payment() == 'Awaiting payment')

@@ -63,8 +63,9 @@ function DRE:IsGroupRoundActive()
     return self.groupRound ~= nil and self.groupRound.status == "active"
 end
 
-function DRE:HasActiveGame()
-    return self:IsGroupGuest() or self.outgoingChallenge ~= nil or self:IsGroupRoundActive() or (self.gameState and self.gameState.isActive)
+function DRE:HasActiveGame(exceptOutgoing)
+    return self:IsGroupGuest() or (self.outgoingChallenge ~= nil and self.outgoingChallenge ~= exceptOutgoing)
+        or self:IsGroupRoundActive() or (self.gameState and self.gameState.isActive)
         or (self.spicyDuel and self.spicyDuel.isActive) or false
 end
 
@@ -301,11 +302,21 @@ end
 function DRE:ProtectGroupTradeWagers(players)
     local count = 0
     local ownerGUID = self:GetTradeOwnerGUID()
+    local result = self.UI and self.UI.lastDuelResult
+    local receipt = result and result.seriesPayment
+    if receipt and receipt.ownerGUID == ownerGUID and findRosterSeat(players, result.playerName) then
+        receipt.groupConflict = true
+    end
     for _, pending in ipairs(self.db.profile.pendingTradeWagers or {}) do
         local name = self:NormalizePlayerName(pending.playerName)
         if ownerGUID and pending.ownerGUID == ownerGUID and findRosterSeat(players, name) then
             pending.manualAssignmentRequired = true
             count = count + 1
+        end
+    end
+    for _, fixed in pairs(self.db.profile.fixedPayouts or {}) do
+        if fixed.ownerGUID == ownerGUID and findRosterSeat(players, self:NormalizePlayerName(fixed.playerName)) then
+            fixed.manualAssignmentRequired = true
         end
     end
     return count
@@ -314,6 +325,7 @@ end
 function DRE:StartGroupRound(rosterText, initialRoll, channelHint, mode, previousTeams)
     if self:IsGroupGuest() then return false, "Only the table host can start a round." end
     if self.disabled then return false, "The addon is disabled." end
+    if self.devDuel and self.acceptedChallenge then return false, "Dismiss the accepted duel invitation first." end
     if self:HasActiveGame() then return false, "Finish or cancel the active game first." end
     local players, reason = self:ParseGroupRoster(rosterText)
     if not players then return false, reason end
@@ -484,6 +496,7 @@ function DRE:HandleGroupRoll(playerName, roll, maximum)
     if not self:IsBoundedInteger(maximum, 1, self.MAX_ROLL) or maximum ~= round.currentRoll
         or not self:IsBoundedInteger(roll, 1, maximum) then return false end
     round.pendingRoll = nil
+    round.nativeRollRequest = nil
     round.seatRolls[round.turn] = roll
     round.rollCount = round.rollCount + 1
     round.lastPlayer, round.lastRoll, round.lastSeat = name, roll, round.turn
@@ -525,6 +538,21 @@ function DRE:CancelGroupRound(quiet)
     if self:IsGroupGuest() then return false end
     if not self:IsGroupRoundActive() then return false end
     local round = self.groupRound
+    if round.nativeRollRequest then
+        local range = round.nativeRollRequest.roll
+        local request = {roll = range, retiredGroup = true, quarantineUntil = GetTime() + 3.2}
+        self.retiredGroupRolls = self.retiredGroupRolls or {}
+        self.retiredGroupRolls[range] = request
+        C_Timer.After(3.2, function()
+            if self.disabled or not self.retiredGroupRolls or self.retiredGroupRolls[range] ~= request then return end
+            local retry = request.afterOpener
+            request.afterOpener = nil
+            if retry then retry() end
+            if self.retiredGroupRolls[range] == request then
+                self:Print("The cancelled roll has not arrived. Choose a different starting range, or /reload to reset the session.")
+            end
+        end)
+    end
     round.status, round.pendingRoll = "cancelled", nil
     self:AddGroupLog(round, "Cancelled. No result or payment recorded.")
     if not quiet and round.channel ~= "NONE" then
@@ -545,12 +573,26 @@ function DRE:RollGroupTurn()
     local round = self.groupRound
     if self.disabled or not self:IsGroupRoundActive() or round.pendingRoll or (self:IsGroupGuest() and not self:SharedHostOnline())
         or not sameRosterName(round.players[round.turn], self:GetUnitPlayerName("player")) then return false end
+    if round.nativeRollRequest then
+        self:Print("Your previous roll result has not arrived yet.")
+        return false
+    end
     local request, turnNumber = {}, round.rollCount
+    local opener = self:GetPendingClassicOpener(round.currentRoll)
+    if opener then
+        opener.afterOpener = function()
+            if self.groupRound == round and round.rollCount == turnNumber then self:RollGroupTurn() end
+        end
+        self:Print("Waiting for your previous opening roll before rolling again.")
+        return false
+    end
     round.pendingRoll = request
+    round.nativeRollRequest = {roll = round.currentRoll}
     -- Called directly by the host's button or slash command; never auto-roll another player.
     local ok, reason = pcall(RandomRoll, 1, round.currentRoll)
     if not ok then
         round.pendingRoll = nil
+        round.nativeRollRequest = nil
         self:Print("Unable to roll: " .. tostring(reason))
     else
         C_Timer.After(3.2, function()

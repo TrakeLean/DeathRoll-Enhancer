@@ -1,3 +1,14 @@
+## 3.0.3 — 2SChoppy Edition (2026-12-01)
+
+- Challenge Classic opponents without the addon through an automatic whisper. Their native roll accepts the challenge and starts play.
+- Choose "Roll to see who starts" for each duel in the main window. The higher roller chooses a fresh starting range. Turn it off to open with your chosen range immediately.
+- Keep "Wager from trade" beside the starting-roll toggle and hide fixed wager inputs while it is enabled.
+- Preview the current whisper or invitation by hovering over Challenge in every game mode. Optional addon branding can be disabled in Settings.
+- Fix challenge acceptance, simultaneous invitations, starter synchronization, delayed rolls after cancellation, and replacement whisper timeouts.
+- Fix payment attribution across trades, manual opponents, and Double or Nothing rematches. Unsupported rematches are hidden for opponents without the addon.
+- Add regression coverage for challenge flows, game modes, timing, and wager settlement.
+- Verified with offline regression tests and packaged two-client simulations. Live multiplayer smoke testing remains outstanding.
+
 ## 3.0.2 — 2SChoppy Edition (2026-11-29)
 
 - Fixed the missing opponent throw in WoW Forever 1v1 duels when the table uses a stand-in model. Both characters now animate on their own confirmed rolls.

@@ -293,6 +293,7 @@ local function hostTable(restore)
         local r = s.lastRound
         if r then
             r.pendingRoll = nil
+            r.nativeRollRequest = nil
             if not r.seatRolls then
                 -- Older checkpoints stored only the last throw.
                 r.seatRolls = {}

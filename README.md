@@ -1,7 +1,7 @@
-# DeathRoll Enhancer v3.0.2 - 2SChoppy Edition
+# DeathRoll Enhancer v3.0.3 - 2SChoppy Edition
 
 ![Available on CurseForge](https://img.shields.io/badge/Available_on-CurseForge-6441A4?style=flat&logo=curseforge)
-![Version](https://img.shields.io/badge/Version-3.0.2-brightgreen)
+![Version](https://img.shields.io/badge/Version-3.0.3-brightgreen)
 ![WoW Compatibility](https://img.shields.io/badge/WoW-Classic%20|%20TBC%20|%20Wrath%20|%20Cata%20|%20Retail-blue)
 
 **The ultimate DeathRoll addon for World of Warcraft!** Transform your gambling experience with professional-grade statistics tracking, intuitive UI, comprehensive game management, and now **whisper-based challenge notifications**! Built with Ace3 and feature-detected compatibility paths; target-client validation is described below.
@@ -19,6 +19,19 @@ Group rounds start with **Announce to → None**. Turns and results appear on th
 ### The Forever 3.0 tables
 
 Duel in Classic, Two Lives, Cursed 7 or High Roller. See the last roll at each portrait, play Double or Nothing after a wagered loss, and filter your statistics by mode.
+
+To start a Classic duel on Forever, target the player and click **Challenge** with **Send Challenge Invites** enabled. Players using this version can accept the popup once and use their roll button or type the rolls in chat. In the **Duel** tab, **Roll to see who starts** and **Wager from trade** share a row below the starting roll and mode. Choose them before each challenge or keep your last choices. Roll-off controls the whisper invitation sent when the other addon hasn’t responded after three seconds. Trade mode hides the currency fields and uses the completed payment to record the wager. Switching it off restores your fixed wager draft.
+
+Hover over **Challenge** to see the invitation with your current wager. When you roll first, `<roll>` stands for your opening result.
+
+- **Roll-off on (default).** The whisper asks them to type `/roll` nearby. Your addon rolls against them on a 1–100 range. Ties reroll. The higher roller picks a fresh starting number. If you win, enter it and click **Roll to start**. If they win, they can type, for example, `/roll 1000`. Rolling 1 during the roll-off is safe.
+- **Roll-off off.** Your addon rolls your chosen starting number first. If you roll 43, the whisper invites them to type `/roll 43`. Their roll accepts the challenge and counts as their first turn. If your opener is 1, they can claim the win with `/roll 1`. An unanswered invitation creates no game or payment record.
+
+Once play begins, take turns rolling the last result. The first player to roll 1 loses. Double or Nothing is available after an eligible wagered loss against another addon player. If you already paid 5g and win it back, the result shows the even series and the 5g refund separately.
+
+Whispers start with **[DeathRoll Enhancer]** by default. Turn off **Settings → Challenge System → Show addon name in whispers** to remove the prefix. Trade-wager challenges omit the wager wording. Hovering over **Challenge** shows the Classic whisper with your current choices. For Two Lives, Cursed 7, and High Roller, hover over the **Invite** button to see the opponent's addon invitation, including the selected range, wager, and rules.
+
+Updated addons confirm that both players are ready before the automatic opening roll. A manual opening roll during the invitation cancels it so both players can start a fresh challenge. A replacement whisper gets a full response window when it is sent.
 
 ### Shared tables on Forever
 
@@ -50,9 +63,11 @@ Use **Cancel** beside the game button or `/dr cancel` to leave an abandoned game
 
 ## Version 2.3.11: trade gold capture
 
-Enable **Settings → Challenge System → Track Wager From Completed Trade** before starting a game. After the result, complete a gold trade with that opponent within five minutes. The addon records incoming gold for a win or outgoing gold for a loss only after the server confirms completion. Full Forever surnames are preserved.
+On Forever, enable **Wager from trade** in the **Duel** tab before starting a game. Other client layouts use **Settings → Challenge System → Track Wager From Completed Trade**. After the result, complete a gold trade with that opponent within five minutes. The addon records incoming gold for a win or outgoing gold for a loss only after the server confirms completion. Full Forever surnames are preserved.
 
-Cancelled trades and late window events cannot reuse a payment. If both players offer gold, or several pending games match, assign the payment using `/dr edit`; the addon does not guess. This update has host-side regression coverage; an in-game test on your server/client is still needed.
+Cancelled trades and late window events cannot reuse a payment. If both players offer gold, or a trade could pay more than one game, assign the tracked wager using `/dr edit`. This also applies when a fixed wager and a trade-tracked wager overlap against the same opponent in the same payment direction.
+
+Open the payment trade after the result. A trade that was already open when a game finished cannot settle that game. A cancelled group roll is drained before another roll on that range. If its result never arrives, choose a different starting range or use `/reload` to reset the session.
 
 ## Version 2.3.10: correctness and Forever compatibility
 

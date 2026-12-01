@@ -45,7 +45,7 @@ DRE.displayName = DRE.title:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
 DRE.devDuel = getMetadata and getMetadata(addonName, "X-DRE-DuelUI") == "1"
 
 -- Replaced by CurseForge packager on tagged builds.
-local localFallbackVersion = "3.0.2"
+local localFallbackVersion = "3.0.3"
 DRE.version = "@project-version@"
 if not DRE.version or DRE.version == "" or DRE.version:sub(1, 1) == "@" then
     local metadataVersion = getMetadata and getMetadata(addonName, "Version")
@@ -117,6 +117,8 @@ local defaults = {
         challengeSystem = {
             enabled = true,
             sendWhisper = true,
+            showWhisperAddonName = true,
+            classicWhisperRollOff = true,
             minRollThreshold = 100,
             trackWagerByTrade = false,
         },
@@ -266,6 +268,7 @@ function DRE:OnDisable()
     self.disabled = true
     if self.outgoingChallenge then self:WithdrawDuelInvite() end
     self:CancelGroupRound(true)
+    self.retiredGroupRolls, self.pendingClassicOpener = nil, nil
     self.tradeTracking = nil
     self.pendingChallenge = nil
     self.acceptedChallenge = nil
@@ -358,6 +361,11 @@ function DRE:CaptureTradeState(resetState)
     if self.disabled then return end
     if resetState then
         self.tradeTracking = { ownerGUID = self:GetTradeOwnerGUID(), myGold = 0, theirGold = 0 }
+        self.tradeTracking.seriesResult = self.UI and self.UI.lastDuelResult
+        local eligible = {}
+        for _, pending in ipairs(self.db.profile.pendingTradeWagers or {}) do eligible[pending.gameId] = true end
+        for id in pairs(self.db.profile.fixedPayouts or {}) do eligible[id] = true end
+        self.tradeTracking.eligibleGames = eligible
     end
     local state = self.tradeTracking
     -- Only TRADE_SHOW creates a transaction. Preserve the last visible offer
@@ -417,12 +425,18 @@ function DRE:HandleTrackedTradeCompletion()
         end
     end
     local matchIndex, tradeAmount
+    local direction = state.theirGold > 0 and "Won" or "Lost"
+    local fixedId = self:FindFixedPayout(ownerGUID, state.partner, direction)
     for index, pending in ipairs(trades) do
         local amount = pending.result == "Won" and state.theirGold or state.myGold
         if matchesTrade(pending) and amount > 0 then
             if state.myGold > 0 and state.theirGold > 0 then
                 self:Print("Both players traded gold. Use /dr edit to assign this payment; no wager was changed.")
                 if self.ReviewDuelTrade then self:ReviewDuelTrade(state.partner) end
+                return
+            end
+            if fixedId then
+                self:Print("This trade could pay a fixed wager or a tracked duel with " .. pending.playerName .. ". Use /dr edit to mark the fixed payout settled or enter the tracked wager.")
                 return
             end
             if matchIndex then
@@ -433,8 +447,29 @@ function DRE:HandleTrackedTradeCompletion()
             matchIndex, tradeAmount = index, amount
         end
     end
-    if not matchIndex then return end
+    if not matchIndex then
+        if not fixedId or (state.myGold > 0 and state.theirGold > 0) then return end
+        local amount = state.myGold + state.theirGold
+        local exactId, several = self:FindFixedPayout(ownerGUID, state.partner, direction, amount)
+        if several then
+            self:Print("This amount matches multiple fixed wagers with " .. state.partner .. ". Use /dr edit to mark the paid game settled.")
+            return
+        end
+        if not exactId then return end
+        local fixed = self.db.profile.fixedPayouts[exactId]
+        if not state.eligibleGames[exactId] then return end
+        if fixed.manualAssignmentRequired then return end
+        local lastResult = self.UI and self.UI.lastDuelResult
+        if fixed.series and lastResult and lastResult.gameId == exactId then
+            if not self:ConfirmSeriesTrade(state) then return end
+        elseif self.MarkSeriesSettled then
+            self:MarkSeriesSettled(exactId)
+        end
+        self.db.profile.fixedPayouts[exactId] = nil
+        return
+    end
     local pending = trades[matchIndex]
+    if not state.eligibleGames[pending.gameId] then return end
     local record = records[pending.gameId]
     local success, message = self:ApplyRecordedWager(self.db.profile.history[record.playerName], record.game, tradeAmount)
     if not success then
@@ -452,7 +487,7 @@ local function sendChallengeMessage(self, message, target, replyTo)
     return self:SendChatSafely(message, "WHISPER", nil, target)
 end
 
-function DRE:SendChallengeWhisper(targetName, roll, wager, trackTrade, terms)
+function DRE:SendChallengeWhisper(targetName, roll, wager, trackTrade, terms, probeFirst)
     if not self.db or not self.db.profile.challengeSystem then
         return
     end
@@ -473,27 +508,30 @@ function DRE:SendChallengeWhisper(targetName, roll, wager, trackTrade, terms)
             if not self.duelModes[terms.mode] then return false end
             message = message .. ":" .. terms.mode
             if terms.double then message = message .. ":double:" .. terms.double end
+        else
+            message = message .. ":classic"
         end
     else
         message = string.format("DEATHROLL_CHALLENGE:%d:%.0f:%s", roll, wager, self.version)
     end
-    local sent, reason, id = sendChallengeMessage(self, message, targetName)
+    local sent, reason, id = sendChallengeMessage(self, probeFirst and "DEATHROLL_PROBE" or message, targetName)
     if not sent then
-        self:Print("Challenge invitation was not sent: " .. (reason or "chat unavailable"))
-        return false
+        if not self.devDuel or special then self:Print("Challenge invitation was not sent: " .. (reason or "chat unavailable")) end
+        return false, nil, reason or "chat unavailable"
     end
     if not self.devDuel and self.gameState then
         self.gameState.whisperReplyUntil = GetTime() + self.Dialogs.DEATHROLL_CHALLENGE_POPUP.timeout
     end
     self:DebugPrint(string.format("Sent challenge to %s: roll=%d, wager=%.0f", targetName, roll, wager))
-    return true, id
+    return true, id, nil, probeFirst and message
 end
 
-local function duelInviteText(challenge, trackTrade)
+function DRE:FormatDuelInviteText(challenge, trackTrade)
     local terms = trackTrade and "Wager from the final gold trade" or ("Fixed wager " .. DRE:FormatGold(challenge.wager))
     if challenge.double then terms = DRE:DuelSeriesWagerText(challenge.wager) end
     local extra = DRE:DuelTermsText(challenge)
-    return string.format("|cffffcf75%s challenges you|r\n\nOpening roll 1–%d\n%s%s", challenge.sender, challenge.roll, terms,
+    local modeLabel = extra == "" and "Classic · " or ""
+    return string.format("|cffffcf75%s challenges you|r\n\n%sOpening roll 1–%d\n%s%s", challenge.sender, modeLabel, challenge.roll, terms,
         extra ~= "" and ("\n" .. extra) or "")
 end
 
@@ -504,12 +542,12 @@ function DRE:PreviewChallengePopup()
         self:Print("Close the current popup before opening the challenge preview.")
         return
     end
-    self:ShowDialog("DEATHROLL_CHALLENGE_POPUP", duelInviteText(previewChallenge, self:IsTradeWagerModeEnabled()), nil, previewChallenge)
+    self:ShowDialog("DEATHROLL_CHALLENGE_POPUP", self:FormatDuelInviteText(previewChallenge, self:IsTradeWagerModeEnabled()), nil, previewChallenge)
 end
 
 -- Challenge System: Handle incoming challenge whisper
-function DRE:HandleChallengeWhisper(message, sender, inviteId)
-    if self:HasActiveGame() or (self.devDuel and (self.pendingChallenge or self.acceptedChallenge)) then return end
+function DRE:HandleChallengeWhisper(message, sender, inviteId, crossedInvite)
+    if self:HasActiveGame(crossedInvite) or (self.devDuel and (self.pendingChallenge or self.acceptedChallenge)) then return end
     if self.activeDialog and self.activeDialog.definition ~= self.Dialogs.DEATHROLL_CHALLENGE_POPUP then return end
     if not self:IsAccessibleValue(message) or type(message) ~= "string" then return end
     sender = self:NormalizePlayerName(sender)
@@ -520,7 +558,7 @@ function DRE:HandleChallengeWhisper(message, sender, inviteId)
 
     if not self.db.profile.challengeSystem.enabled then
         self:DebugPrint("Challenge system disabled in settings")
-        return
+        return false, "unavailable"
     end
 
     -- Don't show challenge if already in a game
@@ -550,14 +588,16 @@ function DRE:HandleChallengeWhisper(message, sender, inviteId)
     local valid = self:ValidateGameInputs(sender, roll, wager)
     if not valid or (self.devDuel and mode == "trade" and wager ~= 0) then return end
     if double and (mode ~= "fixed" or not self:MatchesDoubleOffer(
-        {mode = duelMode, double = double, roll = roll, wager = wager}, sender, "Won")) then return end
+        {mode = duelMode, double = double, roll = roll, wager = wager}, sender, "Won")) then return false, "unavailable" end
 
     -- Validate roll against minimum threshold
     if not double and roll < self.db.profile.challengeSystem.minRollThreshold then
         self:DebugPrint(string.format("Challenge roll %d below threshold %d, ignoring",
             roll, self.db.profile.challengeSystem.minRollThreshold))
-        return
+        return false, "unavailable"
     end
+
+    if crossedInvite and not self:ResolveCrossedDuelInvite(crossedInvite, sender, inviteId) then return true end
 
     -- Store challenge data
     self.pendingChallenge = {
@@ -571,26 +611,24 @@ function DRE:HandleChallengeWhisper(message, sender, inviteId)
     local text = string.format("%s challenges you to DeathRoll!\n\nRoll: 1-%d\nWager: %s\n\nDo you accept?",
         sender, roll, self:FormatGold(wager))
     if self.devDuel then
-        self.pendingChallenge.receivedAt = GetTime()
         self.pendingChallenge.mode, self.pendingChallenge.double = duelMode, double
         self.pendingChallenge.waitForAccept = true
         self:ClearRecentRollsForPlayer(sender)
         self.pendingChallenge.trackTrade = mode == "trade"
-        text = duelInviteText(self.pendingChallenge, self.pendingChallenge.trackTrade)
+        text = self:FormatDuelInviteText(self.pendingChallenge, self.pendingChallenge.trackTrade)
     end
     self:ShowDialog("DEATHROLL_CHALLENGE_POPUP", text, nil, self.pendingChallenge)
     if self.devDuel then self:RefreshDuel() end
 
     self:DebugPrint(string.format("Received challenge from %s: roll=%d, wager=%.0f", sender, roll, wager))
+    return true
 end
 
--- Keep the first eligible system roll with its invite, even if the general roll cache fills up.
-local function rememberOpeningRoll(challenge, observed)
-    if not challenge.opener and observed.maxRoll == challenge.roll
-        and DRE:IsSamePlayer(observed.playerName, challenge.sender)
-        and observed.timestamp >= challenge.receivedAt - 2 then
-        challenge.opener = observed
-    end
+local function retireAcceptedChallenge(self, challenge)
+    if self.acceptedChallenge ~= challenge then return end
+    self.acceptedChallenge = nil
+    self:ClearRecentRollsForPlayer(challenge.sender)
+    self:RefreshDuel()
 end
 
 -- Challenge System: Accept incoming challenge
@@ -607,7 +645,14 @@ function DRE:AcceptChallenge(challenge)
     end
     self.pendingChallenge = nil
     self.acceptedChallenge = challenge
-    local sent, reason = sendChallengeMessage(self, "DEATHROLL_ACCEPT", challenge.sender, challenge.inviteId)
+    if self:GetPendingClassicOpener(challenge.roll) then
+        self.acceptedChallenge, self.pendingChallenge = nil, challenge
+        self:Print("Wait for your previous roll result before accepting this challenge.")
+        return false
+    end
+    challenge.syncOpening = self.devDuel and challenge.inviteId:sub(1, 2) == "AB"
+    local response = challenge.syncOpening and "DEATHROLL_ACCEPT_OPEN" or "DEATHROLL_ACCEPT"
+    local sent, reason = sendChallengeMessage(self, response, challenge.sender, challenge.inviteId)
     if not sent then
         self:Print("Could not notify the challenger: " .. (reason or "chat unavailable"))
         if challenge.inviteId then
@@ -621,12 +666,10 @@ function DRE:AcceptChallenge(challenge)
     if self.devDuel then
         self.UI.duelResult = nil
         self.UI.duelRestored = true
-        C_Timer.After(self.recentRollTimeWindow or 60, function()
-            if self.acceptedChallenge == challenge then
-                self.acceptedChallenge = nil
-                self:ClearRecentRollsForPlayer(challenge.sender)
-                self:RefreshDuel()
-            end
+        local window = self.recentRollTimeWindow or 60
+        challenge.expires = GetTime() + window
+        C_Timer.After(window, function()
+            retireAcceptedChallenge(self, challenge)
         end)
     end
     self:ShowMainWindow("deathroll")
@@ -1551,17 +1594,30 @@ function DRE:SetupOptions()
                     },
                     sendWhisper = {
                         name = self.devDuel and "Send Challenge Invites" or "Send Challenge Whispers",
-                        desc = self.devDuel and "Send a silent invitation to opponents using DeathRoll Enhancer 3.0 or later on Forever."
+                        desc = self.devDuel and "Send an addon invitation. For Classic duels, whisper the terms and how to accept if the opponent's addon does not respond."
                             or "Automatically whisper challenge details to your opponent when you start a game. They will see a popup if they have the addon.",
                         type = "toggle",
                         get = function() return self.db.profile.challengeSystem.sendWhisper end,
-                        set = function(_, val) self.db.profile.challengeSystem.sendWhisper = val end,
+                        set = function(_, val)
+                            self.db.profile.challengeSystem.sendWhisper = val
+                            if self.devDuel then self:RefreshDuel() end
+                        end,
                         order = 2,
+                    },
+                    showWhisperAddonName = {
+                        name = "Show addon name in whispers",
+                        desc = "Prefix duel whispers with [DeathRoll Enhancer].",
+                        type = "toggle",
+                        hidden = not self.devDuel,
+                        get = function() return self.db.profile.challengeSystem.showWhisperAddonName ~= false end,
+                        set = function(_, value) self.db.profile.challengeSystem.showWhisperAddonName = value end,
+                        order = 2.5,
                     },
                     trackWagerByTrade = {
                         name = "Track Wager From Completed Trade",
-                        desc = "Hide manual wager inputs in the main window and update the wager from the next successful gold trade with your opponent.",
+                        desc = "Hide manual wager inputs and record a completed gold trade when it matches one duel. Use /dr edit for ambiguous payments.",
                         type = "toggle",
+                        hidden = self.devDuel,
                         get = function() return self.db.profile.challengeSystem.trackWagerByTrade end,
                         set = function(_, val) self:SetTradeWagerModeEnabled(val) end,
                         order = 4,
@@ -2158,9 +2214,6 @@ function DRE:StoreRecentRoll(playerName, roll, maxRoll)
     end
 
     table.insert(self.recentRolls, rollData)
-    if self.devDuel and self.acceptedChallenge then
-        rememberOpeningRoll(self.acceptedChallenge, rollData)
-    end
 
     -- Limit the number of stored rolls (with bounds checking to prevent infinite loops)
     local maxRolls = self.maxRecentRolls or 10
@@ -2397,23 +2450,76 @@ function DRE:CheckRecentRollsForChallenge()
     self:DebugPrint("No recent roll found from " .. currentTarget)
 end
 
+-- A timed-out native opener can still arrive during the round that followed it.
+function DRE:GetPendingClassicOpener(range)
+    for _, request in pairs(self.retiredGroupRolls or {}) do
+        if not range or request.roll == range or GetTime() < request.quarantineUntil then return request end
+    end
+    local invite = self.pendingClassicOpener
+    local owner = invite and invite.drainRound
+    if owner and not ((owner == self.gameState and owner.isActive)
+        or (owner == self.groupRound and self:IsGroupRoundActive())) then
+        self.pendingClassicOpener = nil
+        return nil
+    end
+    return invite
+end
+
 -- Handle detected roll from any event source
 function DRE:HandleDetectedRoll(playerName, roll, maxRoll)
+    local retired = self.retiredGroupRolls and self.retiredGroupRolls[maxRoll]
+    if retired and self:IsSamePlayer(playerName, self:GetUnitPlayerName("player"))
+        and self:IsBoundedInteger(roll, 1, maxRoll) then
+        self.retiredGroupRolls[maxRoll] = nil
+        if retired.afterOpener and not self.disabled then retired.afterOpener() end
+        return
+    end
+    local opener = self:GetPendingClassicOpener(maxRoll)
+    if opener and not opener.retiredGroup and self:ConsumeClassicOpener(opener, playerName, roll, maxRoll) then return end
     if self:IsGroupGuest() then return end -- Only the joined host adjudicates server rolls.
     if self:IsGroupRoundActive() then
         self:HandleGroupRoll(playerName, roll, maxRoll)
         return -- group rolls must never become 1v1 challenge candidates
     end
     playerName = self:NormalizePlayerName(playerName)
-    if self.outgoingChallenge or (self.pendingChallenge and self.pendingChallenge.waitForAccept
-        and self:IsSamePlayer(playerName, self.pendingChallenge.sender)) then return end
     if not playerName or not self:IsBoundedInteger(maxRoll, 1, self.MAX_ROLL)
         or not self:IsBoundedInteger(roll, 1, maxRoll) then return end
+    local invite = self.outgoingChallenge
+    if invite then
+        if not invite.probeOffer and not invite.whispered and not invite.rollingOpener
+            and self:IsSamePlayer(playerName, self:GetUnitPlayerName("player")) and maxRoll == invite.roll then
+            self:WithdrawDuelInvite()
+            self:Print("Invitation cancelled because you rolled before the game was ready. Challenge again to start.")
+            return
+        end
+        return self:HandleManualInviteRoll(invite, playerName, roll, maxRoll)
+    end
+    if self.pendingChallenge and self.pendingChallenge.waitForAccept and self:IsSamePlayer(playerName, self.pendingChallenge.sender) then return end
+    if self.gameState and self.gameState.rollOff then
+        self:HandleOpeningRollOff(self.gameState, playerName, roll, maxRoll)
+        return
+    end
     self:DebugPrint("HandleDetectedRoll called: player=" .. (playerName or "nil") .. ", roll=" .. (roll or "nil") .. ", maxRoll=" .. (maxRoll or "nil"))
     
     -- Store this roll in recent rolls (unless it's our own roll)
     local myName = DRE:GetUnitPlayerName("player")
     if not myName then return end
+    local accepted = self.devDuel and self.acceptedChallenge
+    if accepted and accepted.syncOpening then
+        return self:BufferInvitedRoll(accepted, playerName, roll, maxRoll)
+    end
+    if accepted and self:IsSamePlayer(playerName, accepted.sender) then
+        if GetTime() >= accepted.expires then
+            retireAcceptedChallenge(self, accepted)
+        elseif maxRoll == accepted.roll then
+            if accepted.double and not self:MatchesDoubleOffer(accepted, playerName, "Won") then
+                retireAcceptedChallenge(self, accepted)
+            elseif self:StartActualGame(playerName, maxRoll, accepted.wager, nil, accepted.trackTrade, accepted) then
+                self:HandleGameRoll(playerName, roll, maxRoll)
+            end
+        end
+        return
+    end
     if playerName ~= myName then
         self:StoreRecentRoll(playerName, roll, maxRoll)
     end
@@ -2845,7 +2951,7 @@ end
 
 
 -- Show dialog to edit recent game records
-function DRE:ShowEditGameDialog(gameId)
+function DRE:ShowEditGameDialog(gameId, includeFixedPayouts)
     -- Close existing dialog if open
     if self.editGameFrame then
         self.editGameFrame:Hide()
@@ -2856,6 +2962,18 @@ function DRE:ShowEditGameDialog(gameId)
         local player, index, game = self:FindGameRecordById(gameId)
         recentGames = game and {{playerName = player, gameIndex = index, gameId = gameId,
             game = game, timestamp = game.timestamp}} or {}
+        if includeFixedPayouts and game then
+            local records = self:PrunePendingTradeWagers()
+            local owner = self:GetTradeOwnerGUID()
+            for id, fixed in pairs(self.db.profile.fixedPayouts) do
+                if id ~= gameId and fixed.ownerGUID == owner and fixed.result == self:NormalizeGameResult(game.result)
+                    and self:IsSamePlayer(player, fixed.playerName) then
+                    local record = records[id]
+                    recentGames[#recentGames + 1] = {playerName = record.playerName, gameIndex = record.index,
+                        gameId = id, game = record.game, timestamp = record.game.timestamp}
+                end
+            end
+        end
     else
         recentGames = self:GetRecentGamesForEditing(15)
     end
@@ -3091,6 +3209,28 @@ function DRE:ShowEditGameDialog(gameId)
             end
         end)
         buttonGroup:AddChild(clearSuspicionButton)
+
+        local fixed = self:PruneFixedPayouts()[gameData.gameId]
+        if fixed and fixed.ownerGUID == self:GetTradeOwnerGUID() then
+            local confirm = self:CreateWindowWidget("Button")
+            confirm:SetText("Mark fixed payout settled")
+            confirm:SetFullWidth(true)
+            confirm:SetCallback("OnClick", function()
+                local name, _, live = self:FindGameRecordById(gameData.gameId)
+                if self:PruneFixedPayouts()[gameData.gameId] ~= fixed or self:GetTradeOwnerGUID() ~= fixed.ownerGUID
+                    or name ~= playerName or not live or self:NormalizeGameResult(live.result) ~= original.result
+                    or live.goldAmount ~= original.wager then
+                    self:Print("This payout has changed or closed. Reopen the editor to review it.")
+                    return
+                end
+                self.db.profile.fixedPayouts[gameData.gameId] = nil
+                if self.MarkSeriesSettled then self:MarkSeriesSettled(gameData.gameId) end
+                confirm:SetDisabled(true)
+                if self.RefreshDuel then self:RefreshDuel() end
+                self:Print("Fixed payout marked settled.")
+            end)
+            buttonGroup:AddChild(confirm)
+        end
         
         -- Save button
         local saveButton = DRE:CreateWindowWidget("Button")
@@ -3294,10 +3434,17 @@ function DRE:StartActualGame(target, initialRoll, wager, currentRoll, trackWager
     if self.devDuel then
         local game = self.gameState
         game.mode = terms and terms.mode or "classic"
-        if terms and terms.inviteId and game.mode ~= "classic" then game.playerTurn = false end
+        game.manualOpponent = terms and terms.manualOpponent
+        if terms and terms.opponentRollOff then
+            game.rollOff = {opponent = terms.opponentRollOff}
+            game.currentRoll = 100
+        end
+        if terms and terms.inviteId then game.playerTurn = false end
         game.matchId = terms and (terms.inviteId or terms.id) or "manual"
+        game.syncOpening = terms and terms.syncOpening and not terms.inviteId
         game.double = terms and terms.double
         game.proposedDouble = game.double and not terms.inviteId
+        if game.double and self.UI.lastDuelResult then game.seriesPayment = self.UI.lastDuelResult.seriesPayment end
         if game.mode == "twoLives" or game.mode == "highRoller" then
             local initial = game.mode == "twoLives" and 2 or 0
             game.score = {player = initial, opponent = initial}
@@ -3331,7 +3478,9 @@ function DRE:StartActualGame(target, initialRoll, wager, currentRoll, trackWager
     self:ChatPrint("DeathRoll game started with " .. target .. "!")
     
     -- If currentRoll is different from initialRoll, it means opponent already rolled
-    if not self.gameState.playerTurn then
+    if self.gameState.rollOff then
+        self:ChatPrint("Both players /roll to see who goes first.")
+    elseif not self.gameState.playerTurn then
         self:ChatPrint(target .. " opens with a roll of 1-" .. initialRoll)
     elseif currentRoll and currentRoll ~= initialRoll then
         self:ChatPrint("Current roll range: 1-" .. self.gameState.currentRoll)
@@ -3354,7 +3503,7 @@ end
 -- Local recovery only: cancellation never records an outcome or a pending payment.
 function DRE:CancelCurrentGame()
     if self.outgoingChallenge then
-        self:WithdrawDuelInvite()
+        self:WithdrawDuelInvite(true)
         self:Print("Invitation cancelled.")
         return true
     end
@@ -3415,6 +3564,7 @@ function DRE:HandleGameEnd(loser, result, wager, initialRoll, options)
             gameMetadata = gameMetadata or {}
             gameMetadata.mode = self.gameState.mode
             gameMetadata.matchId = self.gameState.matchId
+            gameMetadata.manualOpponent = self.gameState.manualOpponent
             gameMetadata.lastFace = self.gameState.lastFace
             gameMetadata.offeredDouble = self.gameState.proposedDouble or nil
             gameMetadata.firstLifeLost = self.gameState.firstLifeLost
@@ -3488,6 +3638,25 @@ function DRE:HandleGameEnd(loser, result, wager, initialRoll, options)
         self:Print("Waiting for a completed gold trade with " .. recordedPlayerName .. " to record the wager.")
     elseif trackPayment then
         self:Print("Character identity unavailable. Use /dr edit to record this payment.")
+    elseif recordedId and wager and wager > 0 then
+        local fixedOwner = self:GetTradeOwnerGUID()
+        if fixedOwner then
+            local payouts = self:PruneFixedPayouts()
+            local double = self.gameState and self.gameState.double
+            local prior = self.UI and self.UI.lastDuelResult
+            -- A completed rematch replaces its previous series payout.
+            if double and prior and prior.matchId == double and self:IsSamePlayer(prior.playerName, recordedPlayerName) then
+                local previous = payouts[prior.gameId]
+                if previous and previous.ownerGUID == fixedOwner then payouts[prior.gameId] = nil end
+            end
+            local receipt = double and self.gameState.seriesPayment
+            local due = double and math.abs(self:DuelSeriesTotal(self.gameState, recordedResult) - (receipt and receipt.paid or 0)) or wager
+            if due > 0 then
+                payouts[recordedId] = {ownerGUID = fixedOwner, playerName = recordedPlayerName, result = recordedResult,
+                    recordedAt = recordedAt, amount = due, series = double and true or nil,
+                    manualAssignmentRequired = receipt and receipt.groupConflict or nil}
+            end
+        end
     end
 
     if self.RememberDuelResult and (recordedId or practice) then
@@ -3616,6 +3785,13 @@ function DRE:HandleGameRoll(playerName, roll, maxRoll)
     if not isMyRoll and not isOpponentRoll then return end
     if not isSelfDuel and ((isMyRoll and not self.gameState.playerTurn)
         or (isOpponentRoll and self.gameState.playerTurn)) then return end
+    if self.gameState.awaitingOpeningRoll then
+        if maxRoll < 2 then return end
+        self.gameState.awaitingOpeningRoll = nil
+        self.gameState.initialRoll, self.gameState.currentRoll = maxRoll, maxRoll
+        if self.gameState.emoteRound then self.gameState.emoteRound.maximum = maxRoll end
+        expectedMaxRoll = maxRoll
+    end
     if isMyRoll then self.gameState.pendingRoll = nil end
 
     if maxRoll ~= expectedMaxRoll then
@@ -3664,6 +3840,17 @@ function DRE:HandleGameRoll(playerName, roll, maxRoll)
         end
     end
     
+    if self.gameState.syncOpening and isMyRoll then
+        local sent = self:SendInviteMessage(string.format("DEATHROLL_OPEN:%d:%d", roll, maxRoll),
+            self.gameState.target, self.gameState.matchId)
+        if not sent then
+            self:SendInviteMessage("DEATHROLL_WITHDRAW", self.gameState.target, self.gameState.matchId)
+            self:CancelCurrentGame()
+            self:Print("The opening roll could not be synchronized. Challenge again.")
+            return
+        end
+        self.gameState.syncOpening = nil
+    end
     if self.devDuel and self.gameState.mode and self.gameState.mode ~= "classic" then
         return self:AdvanceDuelMode(self.gameState, playerName, roll, maxRoll, isSelfDuel)
     end

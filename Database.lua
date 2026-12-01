@@ -145,6 +145,7 @@ function DRE:EnsureHistorySchema()
     if self.historySchemaProfile == profile then return end
     profile.history = profile.history or {}
     profile.pendingTradeWagers = profile.pendingTradeWagers or {}
+    profile.fixedPayouts = profile.fixedPayouts or {}
     local counter = tonumber(profile.nextGameSequence) or 0
     local seen, repairIDs, incomplete = {}, false, false
     local totalWon, totalLost = 0, 0
@@ -315,6 +316,9 @@ function DRE:MergePlayerHistory(sourceName, targetName)
     for _, pending in ipairs(self.db.profile.pendingTradeWagers or {}) do
         if pending.playerName == sourceName then pending.playerName = targetName end
     end
+    for _, fixed in pairs(self.db.profile.fixedPayouts or {}) do
+        if fixed.playerName == sourceName then fixed.playerName = targetName end
+    end
 
     local _, recalcMessage = self:RecalculateGoldTracking()
     if self.RefreshDuelResultFromHistory then self:RefreshDuelResultFromHistory() end
@@ -416,6 +420,7 @@ function DRE:AddGameToHistory(playerName, result, goldAmount, initialRoll, metad
     local suspiciousRollCount = metadata and tonumber(metadata.suspiciousRollCount) or 0
     if metadata then
         gameRecord.mode, gameRecord.matchId, gameRecord.lastFace = metadata.mode, metadata.matchId, metadata.lastFace
+        gameRecord.manualOpponent = metadata.manualOpponent
         gameRecord.firstLifeLost, gameRecord.offeredDouble = metadata.firstLifeLost, metadata.offeredDouble
         gameRecord.tiebreaks, gameRecord.tiebreakWins = metadata.tiebreaks, metadata.tiebreakWins
         if metadata.duelRolls then
@@ -674,6 +679,7 @@ function DRE:ResetAllData()
     self.db.profile.history = {}
     self.db.profile.hostedGroupStats = nil
     self.db.profile.pendingTradeWagers = {}
+    self.db.profile.fixedPayouts = {}
     self.tradeTracking = nil
     self.db.profile.legacyStreaks = nil
     -- Keep nextGameSequence: a stale dialog must not resolve to a new game.
@@ -715,6 +721,7 @@ function DRE:ExportData()
         historySchemaVersion = self.db.profile.historySchemaVersion,
         nextGameSequence = self.db.profile.nextGameSequence,
         pendingTradeWagers = self.db.profile.pendingTradeWagers,
+        fixedPayouts = self.db.profile.fixedPayouts,
         legacyStreaks = self.db.profile.legacyStreaks,
         settings = {
             funStats = self.db.profile.funStats,
@@ -918,6 +925,7 @@ function DRE:DeleteGameRecord(playerName, gameIndex)
     -- Remove only settlements linked to the deleted record.
     InvalidateLegacyStreakCheckpoint(self.db.profile, playerData.recentGames[gameIndex])
     local deletedId = playerData.recentGames[gameIndex].id
+    self.db.profile.fixedPayouts[deletedId] = nil
     local pending = self.db.profile.pendingTradeWagers or {}
     for index = #pending, 1, -1 do
         if pending[index].gameId == deletedId then table.remove(pending, index) end
@@ -1002,6 +1010,30 @@ function DRE:FindGameRecordById(gameId)
     if record then return record.playerName, record.index, record.game end
 end
 
+-- Only live fixed payouts can make a tracked trade ambiguous. History stays
+-- fixed when a payout is confirmed or its five-minute window closes.
+function DRE:PruneFixedPayouts()
+    local fixed = self.db.profile.fixedPayouts
+    local cutoff = time() - self.TRADE_WAGER_TIMEOUT
+    for id, entry in pairs(fixed) do
+        if entry.recordedAt < cutoff then fixed[id] = nil end
+    end
+    return fixed
+end
+
+function DRE:FindFixedPayout(ownerGUID, opponent, outcome, amount)
+    local found
+    local cutoff = time() - self.TRADE_WAGER_TIMEOUT
+    for id, fixed in pairs(self.db.profile.fixedPayouts or {}) do
+        if fixed.recordedAt >= cutoff and fixed.ownerGUID == ownerGUID and fixed.result == outcome
+            and self:IsSamePlayer(fixed.playerName, opponent) and (not amount or fixed.amount == amount) then
+            if found then return found, true end
+            found = id
+        end
+    end
+    return found
+end
+
 -- Resolve outstanding IDs together. These references live only for the current operation.
 function DRE:PrunePendingTradeWagers()
     if not self.db then return end
@@ -1010,12 +1042,23 @@ function DRE:PrunePendingTradeWagers()
     local pending = profile.pendingTradeWagers
     local cutoff = time() - self.TRADE_WAGER_TIMEOUT
     local wanted = {}
+    local fixed = self:PruneFixedPayouts()
+    for id in pairs(fixed) do wanted[id] = true end
     for _, entry in ipairs(pending) do
         if (entry.recordedAt or 0) >= cutoff and type(entry.gameId) == "string" then
             wanted[entry.gameId] = true
         end
     end
     local records = FindRequestedGames(profile.history, wanted)
+    for id, entry in pairs(fixed) do
+        local record = records[id]
+        if record and (record.game.goldAmount or 0) > 0 then
+            entry.playerName, entry.result = record.playerName, self:NormalizeGameResult(record.game.result)
+            if not entry.series then entry.amount = record.game.goldAmount end
+        else
+            fixed[id] = nil
+        end
+    end
     local kept = 0
     for _, entry in ipairs(pending) do
         local record = records[entry.gameId]
@@ -1055,6 +1098,14 @@ function DRE:EditGameRecordById(gameId, result, wager, initialRoll, original)
     local editRange = initialRoll ~= nil and tonumber(initialRoll) ~= tonumber(game.initialRoll)
     local success, message = self:EditGameRecord(player, index, result, wager, initialRoll)
     if success and (editWager or editRange or currentResult ~= result) then
+        local fixed = self.db.profile.fixedPayouts[gameId]
+        if fixed then
+            fixed.result = result
+            if editWager or currentResult ~= result then
+                fixed.series, fixed.amount = nil, wager
+            end
+            if wager == 0 then self.db.profile.fixedPayouts[gameId] = nil end
+        end
         if editRange or currentResult ~= result then game.rematchInvalid = true end
         local pending = self.db.profile.pendingTradeWagers or {}
         local stillPending = false

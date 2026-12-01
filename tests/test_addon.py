@@ -7,13 +7,13 @@ ROOT = Path(__file__).resolve().parents[1]
 MODULES = ['Core.lua', 'Database.lua', 'UI.lua', 'TableUI.lua', 'DuelUI.lua', 'Dialogs.lua', 'Events.lua', 'Group.lua', 'GroupSync.lua']
 
 
-def runtime(prelude=None):
+def runtime(prelude=None, module_root=ROOT):
     lua = LuaRuntime(unpack_returned_tuples=True)
     lua.execute((ROOT / 'tests/wow_mock.lua').read_text(encoding='utf-8'))
     if prelude:
         lua.execute(prelude)
     for name in MODULES:
-        lua.execute((ROOT / name).read_text(encoding='utf-8'))
+        lua.execute((module_root / name).read_text(encoding='utf-8'))
     lua.execute('''
         DRE.db={profile={history={},goldTracking={totalWon=0,totalLost=0,currentStreak=0,bestWinStreak=0,worstLossStreak=0},
           gameplay={},challengeSystem={enabled=true,minRollThreshold=100},ui={scale=1,frameStatus={}},funStats={},minimap={}}}
@@ -417,10 +417,10 @@ class AddonRegressionTests(unittest.TestCase):
             local _,id=DRE:AddGameToHistory('Alice-RealmA','Won',0,100)
             DRE.db.profile.pendingTradeWagers={{ownerGUID=playerGUID,gameId=id,playerName='Alice-RealmA',recordedAt=now,result='Won'}}
             DRE.historySchemaProfile=nil;DRE:EnsureHistorySchema();DRE:PrunePendingTradeWagers()
-            DRE.tradeTracking={ownerGUID=playerGUID,partner='Alice-RealmB',theirGold=500,myGold=0}
+            DRE.tradeTracking={ownerGUID=playerGUID,partner='Alice-RealmB',theirGold=500,myGold=0,eligibleGames={[id]=true}}
             DRE:HandleTrackedTradeCompletion()
             assert(DRE.db.profile.history['Alice-RealmA'].recentGames[1].goldAmount==0)
-            DRE.tradeTracking={ownerGUID=playerGUID,partner='Alice-RealmA',theirGold=500,myGold=0}
+            DRE.tradeTracking={ownerGUID=playerGUID,partner='Alice-RealmA',theirGold=500,myGold=0,eligibleGames={[id]=true}}
             DRE:HandleTrackedTradeCompletion()
             assert(DRE.db.profile.history['Alice-RealmA'].recentGames[1].goldAmount==500)
             assert(#DRE.db.profile.pendingTradeWagers==0)
@@ -472,14 +472,14 @@ class AddonRegressionTests(unittest.TestCase):
             DRE.db.profile.pendingTradeWagers={
               {ownerGUID=playerGUID,gameId=a,playerName='Alice',recordedAt=now,result='Won'},
               {ownerGUID=playerGUID,gameId=b,playerName='Alice',recordedAt=now,result='Won'}}
-            DRE.tradeTracking={ownerGUID=playerGUID,partner='Alice',theirGold=500,myGold=0}
+            DRE.tradeTracking={ownerGUID=playerGUID,partner='Alice',theirGold=500,myGold=0,eligibleGames={[a]=true,[b]=true}}
             DRE:HandleTrackedTradeCompletion()
             assert(#DRE.db.profile.pendingTradeWagers==2)
             assert(DRE:EditGameRecordById(a,'Won',500,100))
             assert(#DRE.db.profile.pendingTradeWagers==1)
             DRE:HandleTrackedTradeCompletion()
             assert(#DRE.db.profile.pendingTradeWagers==1) -- cannot reuse the ambiguous payment
-            DRE.tradeTracking={ownerGUID=playerGUID,partner='Alice',theirGold=600,myGold=0}
+            DRE.tradeTracking={ownerGUID=playerGUID,partner='Alice',theirGold=600,myGold=0,eligibleGames={[b]=true}}
             DRE:HandleTrackedTradeCompletion()
             assert(#DRE.db.profile.pendingTradeWagers==0)
         ''')
